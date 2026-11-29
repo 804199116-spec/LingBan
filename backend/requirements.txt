@@ -1,0 +1,5 @@
+mcp[cli]>=1,<2
+pydantic>=2,<3
+pydantic-settings
+python-dotenv
+pytest
