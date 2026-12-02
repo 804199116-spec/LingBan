@@ -2,4 +2,5 @@ mcp[cli]>=1,<2
 pydantic>=2,<3
 pydantic_settings
 python-dotenv
+uvicorn>=0.30
 pytest
