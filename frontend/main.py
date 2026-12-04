@@ -1,0 +1,1069 @@
+import sys
+import math
+import time
+import html
+
+from PySide6.QtCore import Qt, QRectF, QPointF, QTimer
+from PySide6.QtGui import (
+    QPainter,
+    QColor,
+    QPen,
+    QLinearGradient,
+    QRadialGradient,
+    QPainterPath,
+    QFont,
+    QPolygonF,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QWidget,
+    QDialog,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QMenu,
+    QFrame,
+    QListWidget,
+    QListWidgetItem,
+    QScrollArea,
+    QSizePolicy,
+)
+from task_panel import TaskPanel
+
+# ==========================================
+# 小工具：消息气泡
+# ==========================================
+
+class MessageBubble(QWidget):
+    def __init__(self, sender: str, text: str, timestamp: str):
+        super().__init__()
+
+        self.sender = sender
+        self.text = text
+        self.timestamp = timestamp
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+
+        time_label = QLabel(timestamp)
+        time_label.setStyleSheet("""
+            color: #9D90BC;
+            font-size: 11px;
+            font-family: "Microsoft YaHei UI";
+        """)
+        time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        outer.addWidget(time_label)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+
+        bubble = QFrame()
+        bubble_layout = QVBoxLayout(bubble)
+        bubble_layout.setContentsMargins(14, 10, 14, 10)
+        bubble_layout.setSpacing(4)
+
+        role_label = QLabel("你" if sender == "user" else "灵伴")
+        role_label.setStyleSheet("""
+            font-size: 12px;
+            font-weight: 700;
+            font-family: "Microsoft YaHei UI";
+        """)
+
+        text_label = QLabel(text)
+        text_label.setWordWrap(True)
+        text_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        text_label.setStyleSheet("""
+            font-size: 14px;
+            font-family: "Microsoft YaHei UI";
+            line-height: 1.5;
+        """)
+
+        bubble_layout.addWidget(role_label)
+        bubble_layout.addWidget(text_label)
+
+        bubble.setMaximumWidth(480)
+        bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+
+        if sender == "user":
+            bubble.setStyleSheet("""
+                QFrame {
+                    background: #8D71E8;
+                    border-radius: 16px;
+                    border-top-right-radius: 6px;
+                }
+                QLabel {
+                    color: white;
+                }
+            """)
+            row.addStretch()
+            row.addWidget(bubble)
+        else:
+            bubble.setStyleSheet("""
+                QFrame {
+                    background: white;
+                    border: 1px solid #E6DFF8;
+                    border-radius: 16px;
+                    border-top-left-radius: 6px;
+                }
+                QLabel {
+                    color: #4B3D71;
+                }
+            """)
+            row.addWidget(bubble)
+            row.addStretch()
+
+        outer.addLayout(row)
+
+
+# ==========================================
+# 小纸团桌宠基础绘制控件
+# ==========================================
+
+class MascotWidget(QWidget):
+    def __init__(self, mini=False):
+        super().__init__()
+
+        self.mini = mini
+
+        self.emotion = "normal"      # calm / normal / happy / excited
+        self.action = "idle"         # idle / happy_bounce / excited_shake / talking
+        self.action_end_time = 0.0
+
+        self.start_time = time.monotonic()
+        self.next_blink_time = self.start_time + 2.8
+        self.blink_start_time = None
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(33)
+
+        if self.mini:
+            self.setMinimumHeight(200)
+            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_emotion(self, emotion: str):
+        self.emotion = emotion
+        self.update()
+
+    def play_happy(self, duration_ms=1200):
+        self.action = "happy_bounce"
+        self.action_end_time = time.monotonic() + duration_ms / 1000.0
+        self.set_emotion("happy")
+        self.update()
+
+    def play_excited(self, duration_ms=1200):
+        self.action = "excited_shake"
+        self.action_end_time = time.monotonic() + duration_ms / 1000.0
+        self.set_emotion("excited")
+        self.update()
+
+    def start_talking(self, duration_ms=1400):
+        self.action = "talking"
+        self.action_end_time = time.monotonic() + duration_ms / 1000.0
+        self.update()
+
+    def _tick(self):
+        now = time.monotonic()
+
+        if self.action != "idle" and now >= self.action_end_time:
+            self.action = "idle"
+
+        if self.blink_start_time is None and now >= self.next_blink_time:
+            self.blink_start_time = now
+            self.next_blink_time = now + 3.2
+
+        if self.blink_start_time is not None and now - self.blink_start_time > 0.18:
+            self.blink_start_time = None
+
+        self.update()
+
+    def get_eye_open_ratio(self):
+        if self.blink_start_time is None:
+            return 1.0
+        phase = (time.monotonic() - self.blink_start_time) / 0.18
+        if phase < 0.5:
+            return max(0.08, 1.0 - phase * 2.0)
+        return max(0.08, (phase - 0.5) * 2.0)
+
+    def get_anim_metrics(self):
+        t = time.monotonic() - self.start_time
+
+        float_y = math.sin(t * 1.8) * 3.0
+        sway_deg = math.sin(t * 1.4) * 2.2
+        shake_x = 0.0
+        scale_x = 1.0
+        scale_y = 1.0
+        mouth_open = 0.15
+
+        if self.action == "talking":
+            breath = math.sin(t * 7.5)
+            scale_x = 1.0 - breath * 0.018
+            scale_y = 1.0 + breath * 0.025
+            mouth_open = 0.30 + (math.sin(t * 12) + 1) * 0.18
+
+        elif self.action == "happy_bounce":
+            remain = max(0.0, self.action_end_time - time.monotonic())
+            progress = 1.0 - remain / 1.2 if self.action_end_time > 0 else 1.0
+            jump = abs(math.sin(progress * math.pi * 3.0)) * (1.0 - min(progress, 1.0))
+            float_y -= jump * 20
+            scale_x = 1.0 + jump * 0.08
+            scale_y = 1.0 - jump * 0.06
+            mouth_open = 0.35
+
+        elif self.action == "excited_shake":
+            shake_x = math.sin(t * 28.0) * 5.5
+            sway_deg += math.sin(t * 18.0) * 5.0
+            scale_x = 1.02
+            scale_y = 0.98
+            mouth_open = 0.45
+
+        elif self.emotion == "happy":
+            mouth_open = 0.28
+        elif self.emotion == "excited":
+            mouth_open = 0.36
+        elif self.emotion == "calm":
+            mouth_open = 0.12
+
+        return {
+            "float_y": float_y,
+            "sway_deg": sway_deg,
+            "shake_x": shake_x,
+            "scale_x": scale_x,
+            "scale_y": scale_y,
+            "mouth_open": mouth_open,
+            "eye_open_ratio": self.get_eye_open_ratio(),
+        }
+
+    def get_paper_points(self, rect: QRectF):
+        x = rect.x()
+        y = rect.y()
+        w = rect.width()
+        h = rect.height()
+
+        if self.emotion == "calm":
+            points = [
+                (0.22, 0.12), (0.42, 0.06), (0.68, 0.12), (0.84, 0.24),
+                (0.80, 0.38), (0.92, 0.52), (0.84, 0.72), (0.68, 0.88),
+                (0.48, 0.84), (0.28, 0.92), (0.12, 0.78), (0.15, 0.56),
+                (0.07, 0.38), (0.14, 0.22),
+            ]
+        elif self.emotion == "excited":
+            points = [
+                (0.18, 0.06), (0.40, 0.02), (0.56, 0.12), (0.72, 0.04),
+                (0.92, 0.18), (0.84, 0.36), (0.97, 0.54), (0.82, 0.66),
+                (0.88, 0.86), (0.64, 0.82), (0.48, 0.95), (0.30, 0.86),
+                (0.12, 0.92), (0.16, 0.68), (0.04, 0.52), (0.14, 0.32),
+                (0.06, 0.18),
+            ]
+        elif self.emotion == "happy":
+            points = [
+                (0.20, 0.10), (0.40, 0.05), (0.66, 0.10), (0.86, 0.24),
+                (0.80, 0.42), (0.92, 0.58), (0.82, 0.78), (0.64, 0.90),
+                (0.42, 0.86), (0.24, 0.92), (0.08, 0.78), (0.14, 0.56),
+                (0.04, 0.36), (0.12, 0.20),
+            ]
+        else:
+            points = [
+                (0.20, 0.08), (0.44, 0.04), (0.68, 0.10), (0.86, 0.20),
+                (0.82, 0.38), (0.94, 0.54), (0.84, 0.76), (0.66, 0.88),
+                (0.44, 0.84), (0.26, 0.92), (0.10, 0.78), (0.15, 0.58),
+                (0.06, 0.38), (0.14, 0.22),
+            ]
+
+        poly = []
+        for px, py in points:
+            poly.append(QPointF(x + px * w, y + py * h))
+        return poly
+
+    def draw_face(self, painter: QPainter, rect: QRectF, metrics: dict):
+        eye_open = metrics["eye_open_ratio"]
+        mouth_open = metrics["mouth_open"]
+
+        cx = rect.center().x()
+        cy = rect.center().y()
+
+        left_eye = QPointF(cx - rect.width() * 0.13, cy - rect.height() * 0.05)
+        right_eye = QPointF(cx + rect.width() * 0.13, cy - rect.height() * 0.05)
+
+        # 腮红
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 173, 188, 130))
+        painter.drawEllipse(QRectF(cx - rect.width() * 0.26, cy + rect.height() * 0.02, rect.width() * 0.10, rect.height() * 0.05))
+        painter.drawEllipse(QRectF(cx + rect.width() * 0.16, cy + rect.height() * 0.02, rect.width() * 0.10, rect.height() * 0.05))
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#403453"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+
+        # 眉毛
+        if self.emotion == "excited":
+            painter.drawLine(
+                QPointF(left_eye.x() - 8, left_eye.y() - 12),
+                QPointF(left_eye.x() + 4, left_eye.y() - 16)
+            )
+            painter.drawLine(
+                QPointF(right_eye.x() - 4, right_eye.y() - 16),
+                QPointF(right_eye.x() + 8, right_eye.y() - 12)
+            )
+        elif self.emotion == "calm":
+            painter.drawLine(
+                QPointF(left_eye.x() - 8, left_eye.y() - 10),
+                QPointF(left_eye.x() + 2, left_eye.y() - 8)
+            )
+            painter.drawLine(
+                QPointF(right_eye.x() - 2, right_eye.y() - 8),
+                QPointF(right_eye.x() + 8, right_eye.y() - 10)
+            )
+
+        # 眼睛
+        if self.emotion == "happy":
+            path1 = QPainterPath()
+            path1.moveTo(left_eye.x() - 10, left_eye.y())
+            path1.quadTo(left_eye.x(), left_eye.y() + 8, left_eye.x() + 10, left_eye.y())
+
+            path2 = QPainterPath()
+            path2.moveTo(right_eye.x() - 10, right_eye.y())
+            path2.quadTo(right_eye.x(), right_eye.y() + 8, right_eye.x() + 10, right_eye.y())
+
+            painter.drawPath(path1)
+            painter.drawPath(path2)
+
+        elif eye_open < 0.25:
+            painter.drawLine(QPointF(left_eye.x() - 8, left_eye.y()), QPointF(left_eye.x() + 8, left_eye.y()))
+            painter.drawLine(QPointF(right_eye.x() - 8, right_eye.y()), QPointF(right_eye.x() + 8, right_eye.y()))
+        else:
+            eye_h = max(3.5, 13 * eye_open)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#403453"))
+            painter.drawEllipse(QRectF(left_eye.x() - 6, left_eye.y() - eye_h / 2, 12, eye_h))
+            painter.drawEllipse(QRectF(right_eye.x() - 6, right_eye.y() - eye_h / 2, 12, eye_h))
+
+            # 高光
+            painter.setBrush(QColor(255, 255, 255, 210))
+            painter.drawEllipse(QRectF(left_eye.x() - 2, left_eye.y() - eye_h / 2 + 2, 3, 3))
+            painter.drawEllipse(QRectF(right_eye.x() - 2, right_eye.y() - eye_h / 2 + 2, 3, 3))
+
+        # 嘴巴
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#4E3C6B"), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+
+        mouth_y = cy + rect.height() * 0.12
+        if self.action == "talking":
+            painter.drawEllipse(QRectF(cx - 10, mouth_y - 4, 20, 10 + mouth_open * 18))
+        elif self.emotion == "happy":
+            path = QPainterPath()
+            path.moveTo(cx - 12, mouth_y)
+            path.quadTo(cx, mouth_y + 12, cx + 12, mouth_y)
+            painter.drawPath(path)
+        elif self.emotion == "excited":
+            painter.drawEllipse(QRectF(cx - 9, mouth_y - 2, 18, 14))
+        elif self.emotion == "calm":
+            path = QPainterPath()
+            path.moveTo(cx - 10, mouth_y)
+            path.quadTo(cx, mouth_y + 7, cx + 10, mouth_y)
+            painter.drawPath(path)
+        else:
+            path = QPainterPath()
+            path.moveTo(cx - 9, mouth_y)
+            path.quadTo(cx, mouth_y + 5, cx + 9, mouth_y)
+            painter.drawPath(path)
+
+    def draw_mascot(self, painter: QPainter, rect: QRectF):
+        metrics = self.get_anim_metrics()
+
+        # 阴影
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(80, 62, 118, 35))
+        painter.drawEllipse(
+            QRectF(rect.x() + rect.width() * 0.18,
+                   rect.y() + rect.height() * 0.90,
+                   rect.width() * 0.64,
+                   rect.height() * 0.08)
+        )
+
+        cx = rect.center().x()
+        cy = rect.center().y()
+
+        painter.save()
+        painter.translate(cx + metrics["shake_x"], cy + metrics["float_y"])
+        painter.rotate(metrics["sway_deg"])
+        painter.scale(metrics["scale_x"], metrics["scale_y"])
+        painter.translate(-cx, -cy)
+
+        points = self.get_paper_points(rect)
+        polygon = QPolygonF(points)
+
+        path = QPainterPath()
+        path.addPolygon(polygon)
+
+        # 主体渐变
+        body_gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        body_gradient.setColorAt(0.00, QColor("#FFFDF7"))
+        body_gradient.setColorAt(0.42, QColor("#FBF8FF"))
+        body_gradient.setColorAt(0.78, QColor("#E8DEFF"))
+        body_gradient.setColorAt(1.00, QColor("#D8C8FF"))
+
+        painter.setBrush(body_gradient)
+        painter.setPen(QPen(QColor("#5B4D72"), 2.3))
+        painter.drawPath(path)
+
+        # 翻折边：左上
+        flap1 = QPolygonF([
+            QPointF(rect.x() + rect.width() * 0.18, rect.y() + rect.height() * 0.18),
+            QPointF(rect.x() + rect.width() * 0.31, rect.y() + rect.height() * 0.14),
+            QPointF(rect.x() + rect.width() * 0.26, rect.y() + rect.height() * 0.28),
+        ])
+        painter.setBrush(QColor("#EEE4FF"))
+        painter.setPen(QPen(QColor("#B7A7DF"), 1.2))
+        painter.drawPolygon(flap1)
+
+        # 翻折边：右下
+        flap2 = QPolygonF([
+            QPointF(rect.x() + rect.width() * 0.70, rect.y() + rect.height() * 0.72),
+            QPointF(rect.x() + rect.width() * 0.84, rect.y() + rect.height() * 0.66),
+            QPointF(rect.x() + rect.width() * 0.78, rect.y() + rect.height() * 0.82),
+        ])
+        painter.setBrush(QColor("#E7DAFF"))
+        painter.setPen(QPen(QColor("#B7A7DF"), 1.2))
+        painter.drawPolygon(flap2)
+
+        # 高光
+        highlight = QRadialGradient(
+            QPointF(rect.x() + rect.width() * 0.36, rect.y() + rect.height() * 0.26),
+            rect.width() * 0.30
+        )
+        highlight.setColorAt(0.0, QColor(255, 255, 255, 220))
+        highlight.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(highlight)
+        painter.drawEllipse(
+            QRectF(rect.x() + rect.width() * 0.16,
+                   rect.y() + rect.height() * 0.10,
+                   rect.width() * 0.34,
+                   rect.height() * 0.20)
+        )
+
+        # 纸张折痕线
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#AB9CCF"), 1.3))
+        crease1 = QPainterPath()
+        crease1.moveTo(rect.x() + rect.width() * 0.24, rect.y() + rect.height() * 0.30)
+        crease1.quadTo(rect.x() + rect.width() * 0.34, rect.y() + rect.height() * 0.40,
+                       rect.x() + rect.width() * 0.28, rect.y() + rect.height() * 0.54)
+        painter.drawPath(crease1)
+
+        crease2 = QPainterPath()
+        crease2.moveTo(rect.x() + rect.width() * 0.66, rect.y() + rect.height() * 0.26)
+        crease2.quadTo(rect.x() + rect.width() * 0.58, rect.y() + rect.height() * 0.40,
+                       rect.x() + rect.width() * 0.70, rect.y() + rect.height() * 0.56)
+        painter.drawPath(crease2)
+
+        crease3 = QPainterPath()
+        crease3.moveTo(rect.x() + rect.width() * 0.38, rect.y() + rect.height() * 0.68)
+        crease3.quadTo(rect.x() + rect.width() * 0.48, rect.y() + rect.height() * 0.76,
+                       rect.x() + rect.width() * 0.60, rect.y() + rect.height() * 0.70)
+        painter.drawPath(crease3)
+
+        self.draw_face(painter, rect, metrics)
+
+        painter.restore()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        if self.mini:
+            rect = QRectF(20, 10, self.width() - 40, self.height() - 28)
+            self.draw_mascot(painter, rect)
+
+        painter.end()
+
+
+# ==========================================
+# 更大的聊天窗口
+# ==========================================
+
+class ChatWindow(QDialog):
+    def __init__(self, pet_window):
+        super().__init__()
+        self.pet_window = pet_window
+        self.task_panel = TaskPanel(self)
+        self.setWindowTitle("LingBan 灵伴")
+        self.resize(1120, 760)
+        self.setMinimumSize(920, 620)
+
+        self.setStyleSheet("""
+            QDialog {
+                background: #F7F3FF;
+            }
+
+            QLabel {
+                font-family: "Microsoft YaHei UI";
+                color: #43365E;
+            }
+
+            QFrame#Card {
+                background: white;
+                border: 1px solid #E8E0FA;
+                border-radius: 20px;
+            }
+
+            QFrame#Sidebar {
+                background: qlineargradient(
+                    x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #FFFFFF,
+                    stop:1 #F3EDFF
+                );
+                border: 1px solid #E8DFFA;
+                border-radius: 22px;
+            }
+
+            QLineEdit {
+                background: white;
+                border: 1px solid #D7CAF5;
+                border-radius: 14px;
+                padding: 14px;
+                font-size: 14px;
+                font-family: "Microsoft YaHei UI";
+            }
+
+            QPushButton {
+                background: #8D71E8;
+                color: white;
+                border: none;
+                border-radius: 14px;
+                padding: 12px 18px;
+                font-size: 14px;
+                font-family: "Microsoft YaHei UI";
+            }
+
+            QPushButton:hover {
+                background: #785AD8;
+            }
+
+            QPushButton#SoftButton {
+                background: #F1EBFF;
+                color: #5D479A;
+                border: 1px solid #DED2FC;
+            }
+
+            QPushButton#SoftButton:hover {
+                background: #E9DFFF;
+            }
+
+            QListWidget {
+                background: transparent;
+                border: none;
+                font-size: 13px;
+                outline: none;
+            }
+
+            QListWidget::item {
+                background: white;
+                border: 1px solid #ECE3FF;
+                border-radius: 12px;
+                margin-bottom: 8px;
+                padding: 10px;
+            }
+
+            QScrollArea {
+                border: none;
+                background: transparent;
+            }
+        """)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 18, 18, 18)
+        root.setSpacing(14)
+
+        # 顶部
+        header = QFrame()
+        header.setObjectName("Card")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(24, 18, 24, 18)
+
+        title_box = QVBoxLayout()
+        title = QLabel("灵伴 LingBan")
+        title.setStyleSheet("font-size: 28px; font-weight: 800; color: #4A3D72;")
+        subtitle = QLabel("会记事的小纸团伙伴 · 当前为界面演示版（未接入真实 AgentArts）")
+        subtitle.setStyleSheet("font-size: 14px; color: #7E6FA3;")
+        title_box.addWidget(title)
+        title_box.addWidget(subtitle)
+
+        status = QLabel("Mock 模式 · 可演示交互与界面")
+        status.setStyleSheet("""
+            background: #F2EBFF;
+            color: #6B56A8;
+            border: 1px solid #E1D6FF;
+            border-radius: 14px;
+            padding: 10px 16px;
+            font-size: 13px;
+        """)
+
+        header_layout.addLayout(title_box)
+        header_layout.addStretch()
+        header_layout.addWidget(status)
+
+        root.addWidget(header)
+
+        # 主区
+        main_row = QHBoxLayout()
+        main_row.setSpacing(16)
+
+        # 左侧边栏
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(300)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(18, 18, 18, 18)
+        sidebar_layout.setSpacing(16)
+
+        preview_title = QLabel("今日灵伴")
+        preview_title.setStyleSheet("font-size: 18px; font-weight: 700;")
+
+        self.preview = MascotWidget(mini=True)
+        self.preview.set_emotion(self.pet_window.emotion)
+
+        self.mood_label = QLabel("当前心情：平静")
+        self.mood_label.setStyleSheet("""
+            background: #F8F3FF;
+            border: 1px solid #E8DEFF;
+            border-radius: 12px;
+            padding: 10px 12px;
+            color: #6B5B96;
+            font-size: 14px;
+        """)
+
+        mood_buttons_row1 = QHBoxLayout()
+        self.btn_calm = QPushButton("放松")
+        self.btn_normal = QPushButton("平静")
+        self.btn_happy = QPushButton("开心")
+        self.btn_excited = QPushButton("激动")
+
+        for btn in [self.btn_calm, self.btn_normal, self.btn_happy, self.btn_excited]:
+            btn.setObjectName("SoftButton")
+
+        mood_buttons_row1.addWidget(self.btn_calm)
+        mood_buttons_row1.addWidget(self.btn_normal)
+
+        mood_buttons_row2 = QHBoxLayout()
+        mood_buttons_row2.addWidget(self.btn_happy)
+        mood_buttons_row2.addWidget(self.btn_excited)
+
+        task_card = QFrame()
+        task_card.setObjectName("Card")
+        task_layout = QVBoxLayout(task_card)
+        task_layout.setContentsMargins(14, 14, 14, 14)
+        task_layout.setSpacing(10)
+
+        task_title = QLabel("任务概览（演示）")
+        task_title.setStyleSheet("font-size: 16px; font-weight: 700;")
+
+        task_hint = QLabel("后续这里会接入成员 A 的 AgentArts 与成员 C 的任务数据。")
+        task_hint.setWordWrap(True)
+        task_hint.setStyleSheet("font-size: 13px; color: #7C6E9C;")
+
+        self.task_list = QListWidget()
+        self.task_list.addItem(QListWidgetItem("交实验报告 · P1 · 明天下午"))
+        self.task_list.addItem(QListWidgetItem("优化灵伴前端界面 · 进行中"))
+        self.task_list.addItem(QListWidgetItem("准备创新赛演示内容 · P0"))
+
+        task_layout.addWidget(task_title)
+        task_layout.addWidget(task_hint)
+        task_layout.addWidget(self.task_list)
+
+        quick_card = QFrame()
+        quick_card.setObjectName("Card")
+        quick_layout = QVBoxLayout(quick_card)
+        quick_layout.setContentsMargins(14, 14, 14, 14)
+        quick_layout.setSpacing(10)
+
+        quick_title = QLabel("快捷演示")
+        quick_title.setStyleSheet("font-size: 16px; font-weight: 700;")
+
+        self.quick_add = QPushButton("模拟：创建任务")
+        self.quick_view = QPushButton("模拟：查看任务")
+        self.quick_done = QPushButton("模拟：完成任务")
+
+        self.quick_add.setObjectName("SoftButton")
+        self.quick_view.setObjectName("SoftButton")
+        self.quick_done.setObjectName("SoftButton")
+
+        quick_layout.addWidget(quick_title)
+        quick_layout.addWidget(self.quick_add)
+        quick_layout.addWidget(self.quick_view)
+        quick_layout.addWidget(self.quick_done)
+
+        sidebar_layout.addWidget(preview_title)
+        sidebar_layout.addWidget(self.preview)
+        sidebar_layout.addWidget(self.mood_label)
+        sidebar_layout.addLayout(mood_buttons_row1)
+        sidebar_layout.addLayout(mood_buttons_row2)
+        sidebar_layout.addWidget(task_card)
+        sidebar_layout.addWidget(quick_card)
+        sidebar_layout.addStretch()
+
+        # 右侧聊天区域
+        right_panel = QFrame()
+        right_panel.setObjectName("Card")
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(18, 18, 18, 18)
+        right_layout.setSpacing(12)
+
+        chat_title = QLabel("聊天区")
+        chat_title.setStyleSheet("font-size: 20px; font-weight: 700;")
+
+        chat_hint = QLabel("聊天布局已升级为更接近微信 / AI 助手风格，后续可直接接入真实对话接口。")
+        chat_hint.setStyleSheet("font-size: 13px; color: #7C6E9C;")
+
+        chat_header_row = QHBoxLayout()
+
+        chat_header_row.addWidget(chat_title)
+        chat_header_row.addStretch()
+
+        self.open_task_panel_btn = QPushButton("任务管理")
+        self.open_task_panel_btn.setObjectName("SoftButton")
+
+        chat_header_row.addWidget(self.open_task_panel_btn)
+
+        right_layout.addLayout(chat_header_row)
+        right_layout.addWidget(chat_hint)
+
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+
+        self.message_container = QWidget()
+        self.message_layout = QVBoxLayout(self.message_container)
+        self.message_layout.setContentsMargins(10, 10, 10, 10)
+        self.message_layout.setSpacing(12)
+        self.message_layout.addStretch()
+
+        self.scroll_area.setWidget(self.message_container)
+        right_layout.addWidget(self.scroll_area, 1)
+
+        input_card = QFrame()
+        input_card.setObjectName("Card")
+        input_layout = QHBoxLayout(input_card)
+        input_layout.setContentsMargins(12, 12, 12, 12)
+        input_layout.setSpacing(10)
+
+        self.input_edit = QLineEdit()
+        self.input_edit.setPlaceholderText("例如：灵伴，帮我记一下明天下午交实验报告")
+
+        self.send_btn = QPushButton("发送")
+
+        input_layout.addWidget(self.input_edit, 1)
+        input_layout.addWidget(self.send_btn)
+
+        right_layout.addWidget(input_card)
+
+        main_row.addWidget(sidebar)
+        main_row.addWidget(right_panel, 1)
+
+        root.addLayout(main_row)
+
+        # 初始消息
+        self.add_message(
+            "assistant",
+            "你好呀，我是灵伴。\n我现在已经升级成更像“小纸团”的形象啦！\n你可以试着和我聊天，也可以切换我的情绪状态看看动画效果。",
+        )
+
+        # 信号连接
+        self.send_btn.clicked.connect(self.send_message)
+        self.input_edit.returnPressed.connect(self.send_message)
+
+        self.btn_calm.clicked.connect(lambda: self.change_emotion("calm"))
+        self.btn_normal.clicked.connect(lambda: self.change_emotion("normal"))
+        self.btn_happy.clicked.connect(lambda: self.change_emotion("happy"))
+        self.btn_excited.clicked.connect(lambda: self.change_emotion("excited"))
+
+        self.quick_add.clicked.connect(self.mock_add_task)
+        self.quick_view.clicked.connect(self.mock_view_tasks)
+        self.quick_done.clicked.connect(self.mock_done_task)
+        self.open_task_panel_btn.clicked.connect(self.open_task_panel)
+    def get_time_text(self):
+        now = time.localtime()
+        return time.strftime("%H:%M", now)
+
+    def scroll_to_bottom(self):
+        QTimer.singleShot(0, lambda: self.scroll_area.verticalScrollBar().setValue(
+            self.scroll_area.verticalScrollBar().maximum()
+        ))
+
+    def add_message(self, sender: str, text: str):
+        bubble = MessageBubble(sender, text, self.get_time_text())
+        self.message_layout.insertWidget(self.message_layout.count() - 1, bubble)
+        self.scroll_to_bottom()
+
+    def change_emotion(self, emotion: str):
+        mapping = {
+            "calm": "放松",
+            "normal": "平静",
+            "happy": "开心",
+            "excited": "激动",
+        }
+        self.mood_label.setText(f"当前心情：{mapping.get(emotion, '平静')}")
+
+        self.pet_window.set_emotion(emotion)
+        self.preview.set_emotion(emotion)
+
+        if emotion == "happy":
+            self.pet_window.play_happy()
+            self.preview.play_happy()
+        elif emotion == "excited":
+            self.pet_window.play_excited()
+            self.preview.play_excited()
+
+        self.add_message("assistant", f"我已经切换到「{mapping.get(emotion, emotion)}」状态啦～")
+
+    def mock_add_task(self):
+        self.pet_window.play_happy()
+        self.preview.play_happy()
+        self.add_message("assistant", "【模拟 add_task】\n好的，我已经帮你记下一个任务啦！\n后续接入 AgentArts 后，我会把自然语言自动整理成真正的任务信息。")
+
+    def mock_view_tasks(self):
+        self.pet_window.set_emotion("normal")
+        self.preview.set_emotion("normal")
+        self.add_message("assistant", "【模拟 get_tasks】\n我已经为你整理出当前任务列表：\n1. 交实验报告\n2. 优化灵伴前端界面\n3. 准备创新赛演示内容")
+
+    def mock_done_task(self):
+        self.pet_window.play_happy()
+        self.preview.play_happy()
+        self.add_message("assistant", "【模拟 complete_task】\n太棒了！我已经把该任务标记为完成。")
+    def open_task_panel(self):
+
+        self.task_panel.show()
+        self.task_panel.raise_()
+        self.task_panel.activateWindow()
+    def build_mock_reply(self, user_text: str):
+        lower_text = user_text.lower()
+
+        if "任务" in user_text or "记" in user_text or "待办" in user_text:
+            return "我明白啦！当前还是演示版，所以我先模拟帮你记录任务。后续接入 AgentArts 后，我就能真正调用任务工具。", "happy"
+
+        if "完成" in user_text:
+            return "收到！我先模拟把这个任务标记完成。等后续接入真实后端后，就会真正更新数据库里的任务状态。", "happy"
+
+        if "紧急" in user_text or "着急" in user_text:
+            return "我感受到你现在有点着急！我先切换到激动态陪你一起冲刺一下。", "excited"
+
+        if "累" in user_text or "困" in user_text or "休息" in user_text:
+            return "辛苦啦，那我先切换成放松一点的状态陪着你。你也记得休息一下哦。", "calm"
+
+        return "我收到啦！目前我是界面演示版，已经可以展示聊天、情绪切换和动画效果。下一步我们再把我接入真实的 AgentArts 智能体。", "normal"
+
+    def send_message(self):
+        text = self.input_edit.text().strip()
+        if not text:
+            return
+
+        self.add_message("user", text)
+        self.input_edit.clear()
+
+        self.pet_window.start_talking(1500)
+        self.preview.start_talking(1500)
+
+        def do_reply():
+            reply, emotion = self.build_mock_reply(text)
+            self.add_message("assistant", reply)
+
+            self.pet_window.set_emotion(emotion)
+            self.preview.set_emotion(emotion)
+
+            if emotion == "happy":
+                self.pet_window.play_happy()
+                self.preview.play_happy()
+            elif emotion == "excited":
+                self.pet_window.play_excited()
+                self.preview.play_excited()
+
+            mood_name = {
+                "calm": "放松",
+                "normal": "平静",
+                "happy": "开心",
+                "excited": "激动"
+            }
+            self.mood_label.setText(f"当前心情：{mood_name.get(emotion, '平静')}")
+
+        QTimer.singleShot(520, do_reply)
+
+
+# ==========================================
+# 桌宠悬浮窗口
+# ==========================================
+
+class PetWindow(MascotWidget):
+    def __init__(self):
+        super().__init__(mini=False)
+
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+        self.setFixedSize(190, 180)
+        self.drag_position = None
+
+        self.chat_window = ChatWindow(self)
+
+        self.setToolTip("灵伴：双击打开聊天，右键打开菜单")
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # 顶部标题
+        painter.setPen(QColor("#7867A3"))
+        painter.setFont(QFont("Microsoft YaHei UI", 10))
+        painter.drawText(
+            QRectF(0, 0, self.width(), 24),
+            Qt.AlignmentFlag.AlignCenter,
+            "LingBan · 小纸团灵伴"
+        )
+
+        # 绘制纸团
+        rect = QRectF(28, 25, 134, 118)
+        self.draw_mascot(painter, rect)
+
+        # 底部提示
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#F4EEFF"))
+        painter.drawRoundedRect(QRectF(22, 151, 146, 20), 10, 10)
+
+        painter.setPen(QColor("#665691"))
+        painter.setFont(QFont("Microsoft YaHei UI", 7))
+        painter.drawText(
+            QRectF(22, 151, 146, 20),
+            Qt.AlignmentFlag.AlignCenter,
+            "双击聊天 · 右键菜单"
+        )
+
+        painter.end()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag_position = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+
+        elif event.button() == Qt.MouseButton.RightButton:
+            self.show_menu(event.globalPosition().toPoint())
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        if self.drag_position is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self.drag_position)
+            event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self.drag_position = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.open_chat()
+
+    def open_chat(self):
+        self.chat_window.show()
+        self.chat_window.raise_()
+        self.chat_window.activateWindow()
+
+    def show_menu(self, position):
+        menu = QMenu(self)
+        menu.setStyleSheet("""
+            QMenu {
+                background: white;
+                border: 1px solid #DDD3F4;
+                border-radius: 12px;
+                padding: 8px;
+            }
+            QMenu::item {
+                padding: 8px 24px;
+                color: #4A3C70;
+            }
+            QMenu::item:selected {
+                background: #F2EBFF;
+                border-radius: 8px;
+            }
+        """)
+
+        open_action = menu.addAction("打开聊天窗口")
+        menu.addSeparator()
+
+        calm_action = menu.addAction("切换为：放松")
+        normal_action = menu.addAction("切换为：平静")
+        happy_action = menu.addAction("切换为：开心")
+        excited_action = menu.addAction("切换为：激动")
+
+        menu.addSeparator()
+        talk_action = menu.addAction("演示：说话动画")
+        menu.addSeparator()
+        exit_action = menu.addAction("退出灵伴")
+
+        selected = menu.exec(position)
+
+        if selected == open_action:
+            self.open_chat()
+
+        elif selected == calm_action:
+            self.set_emotion("calm")
+            self.chat_window.preview.set_emotion("calm")
+            self.chat_window.mood_label.setText("当前心情：放松")
+
+        elif selected == normal_action:
+            self.set_emotion("normal")
+            self.chat_window.preview.set_emotion("normal")
+            self.chat_window.mood_label.setText("当前心情：平静")
+
+        elif selected == happy_action:
+            self.set_emotion("happy")
+            self.play_happy()
+            self.chat_window.preview.set_emotion("happy")
+            self.chat_window.preview.play_happy()
+            self.chat_window.mood_label.setText("当前心情：开心")
+
+        elif selected == excited_action:
+            self.set_emotion("excited")
+            self.play_excited()
+            self.chat_window.preview.set_emotion("excited")
+            self.chat_window.preview.play_excited()
+            self.chat_window.mood_label.setText("当前心情：激动")
+
+        elif selected == talk_action:
+            self.start_talking(1600)
+            self.chat_window.preview.start_talking(1600)
+
+        elif selected == exit_action:
+            QApplication.quit()
+
+
+# ==========================================
+# 程序入口
+# ==========================================
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("LingBan 灵伴")
+    app.setQuitOnLastWindowClosed(False)
+
+    pet = PetWindow()
+
+    screen = app.primaryScreen()
+    if screen:
+        geometry = screen.availableGeometry()
+        x = geometry.x() + geometry.width() - pet.width() - 38
+        y = geometry.y() + geometry.height() - pet.height() - 52
+        pet.move(x, y)
+
+    pet.show()
+
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
