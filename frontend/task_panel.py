@@ -2,11 +2,13 @@
 import os
 import json
 import uuid
+import logging
+from contextlib import contextmanager
 
 from pathlib import Path
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import Qt, QDateTime, Signal
+from PySide6.QtCore import Qt, QDateTime, Signal, QLockFile, QSaveFile, QIODevice
 from PySide6.QtGui import QColor, QBrush
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
@@ -22,6 +24,9 @@ from PySide6.QtWidgets import (
 # 1. 本地演示任务数据仓库
 # ==========================================
 
+logger = logging.getLogger(__name__)
+
+
 class TaskRepository:
 
     def __init__(self):
@@ -31,21 +36,62 @@ class TaskRepository:
         )
 
         self.data_dir = local_app_data / "LingBan"
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-
         self.file_path = self.data_dir / "tasks_demo.json"
+        self.tasks = []
+        self.load_error = None
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            with self._locked():
+                if self.file_path.exists():
+                    self.tasks = self._read()
+                else:
+                    self.tasks = self.create_demo_tasks()
+                    self._write(self.tasks)
+        except (OSError, ValueError) as exc:
+            self.load_error = f"本地演示任务读取失败，请检查 {self.file_path}"
+            logger.warning("Demo task storage unavailable (%s)", type(exc).__name__)
 
-        if self.file_path.exists():
+    @contextmanager
+    def _locked(self):
+        lock = QLockFile(str(self.file_path) + ".lock")
+        if not lock.tryLock(300):
+            raise OSError("演示任务文件正被占用或无法访问，请重试")
+        try:
+            yield
+        finally:
+            lock.unlock()
 
-            with open(self.file_path, "r", encoding="utf-8") as f:
-                self.tasks = json.load(f)
+    def _read(self):
+        with self.file_path.open(encoding="utf-8") as stream:
+            tasks = json.load(stream)
+        if not isinstance(tasks, list) or any(
+            not isinstance(row, dict)
+            or not all(isinstance(row.get(key), str)
+                       for key in ("title", "priority", "task_id", "status"))
+            or not isinstance(row.get("description", ""), str)
+            or not isinstance(row.get("estimated_minutes"), (int, type(None)))
+            or not isinstance(row.get("deadline"), (str, type(None)))
+            for row in tasks
+        ):
+            raise ValueError("演示任务文件格式错误")
+        return tasks
 
-            if not isinstance(self.tasks, list):
-                raise ValueError("任务数据文件格式不正确")
+    def _write(self, tasks):
+        data = json.dumps(tasks, ensure_ascii=False, indent=4).encode("utf-8")
+        target = QSaveFile(str(self.file_path))
+        if not target.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise OSError(target.errorString())
+        if target.write(data) != len(data) or not target.commit():
+            raise OSError(target.errorString())
 
-        else:
-            self.tasks = self.create_demo_tasks()
-            self.save()
+    @contextmanager
+    def _transaction(self):
+        with self._locked():
+            tasks = self._read()
+            yield tasks
+            self._write(tasks)
+            self.tasks = tasks
+            self.load_error = None
 
     def create_demo_tasks(self):
 
@@ -80,79 +126,46 @@ class TaskRepository:
             }
         ]
 
-    def save(self):
-
-        with open(self.file_path, "w", encoding="utf-8") as f:
-
-            json.dump(
-                self.tasks,
-                f,
-                ensure_ascii=False,
-                indent=4
-            )
-
     def get_all(self):
         return [dict(task) for task in self.tasks]
 
     def add_task(self, data):
-
         task = {
-            "task_id": uuid.uuid4().hex,
             **data,
+            "task_id": uuid.uuid4().hex,
             "status": "pending",
             "created_at": datetime.now().astimezone().isoformat(),
-            "completed_at": None
+            "completed_at": None,
         }
-
-        self.tasks.append(task)
-        self.save()
+        with self._transaction() as tasks:
+            tasks.append(task)
         return dict(task)
 
     def update_task(self, task_id, data):
-
-        for task in self.tasks:
-
-            if task["task_id"] == task_id:
-
-                task.update(data)
-                self.save()
-                return True
+        with self._transaction() as tasks:
+            for task in tasks:
+                if task["task_id"] == task_id:
+                    task.update(data)
+                    return True
         return False
 
     def toggle_task(self, task_id):
-
-        for task in self.tasks:
-
-            if task["task_id"] == task_id:
-
-                if task["status"] == "pending":
-
-                    task["status"] = "completed"
-
-                    task["completed_at"] = (
-                        datetime.now().astimezone().isoformat()
-                    )
-
-                else:
-
-                    task["status"] = "pending"
-                    task["completed_at"] = None
-
-                self.save()
-                return True
+        with self._transaction() as tasks:
+            for task in tasks:
+                if task["task_id"] == task_id:
+                    completed = task["status"] == "pending"
+                    task["status"] = "completed" if completed else "pending"
+                    task["completed_at"] = datetime.now().astimezone().isoformat() if completed else None
+                    return True
         return False
 
     def delete_task(self, task_id):
-
-        before = len(self.tasks)
-        self.tasks = [
-            task for task in self.tasks
-            if task["task_id"] != task_id
-        ]
-        if len(self.tasks) == before:
-            return False
-        self.save()
-        return True
+        with self._transaction() as tasks:
+            for index, task in enumerate(tasks):
+                if task["task_id"] == task_id:
+                    del tasks[index]
+                    return True
+        return False
 
 
 # ==========================================
@@ -363,11 +376,14 @@ class TaskEditDialog(QDialog):
 
 class TaskPanel(QDialog):
     tasks_changed = Signal()
+    chat_requested = Signal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, remote=False):
         super().__init__(parent)
 
-        self.repo = TaskRepository()
+        self.remote = remote
+        self.repo = None if remote else TaskRepository()
+        self._remote_tasks = None
 
         self.setWindowTitle("灵伴 · 任务管理中心")
         self.resize(1000, 680)
@@ -465,9 +481,16 @@ class TaskPanel(QDialog):
 
         self.add_button = QPushButton("+ 新建任务")
         self.add_button.setFixedHeight(42)
-
         header.addLayout(title_box)
         header.addStretch()
+        if self.remote:
+            subtitle.setText("在聊天中管理任务。这里展示 AgentArts 返回的完整任务清单。")
+            query_button = QPushButton("查询任务")
+            query_button.clicked.connect(
+                lambda: self.chat_requested.emit("请列出我的全部任务，包括已完成和待完成任务。")
+            )
+            header.addWidget(query_button)
+
         header.addWidget(self.add_button)
 
         root.addLayout(header)
@@ -573,15 +596,16 @@ class TaskPanel(QDialog):
 
         # 底部说明
 
-        footer = QLabel(
-            "当前为本地演示模式 · 任务保存在本机"
+        self.footer = QLabel(
+            "AgentArts 任务 · 等待完整任务清单"
+            if self.remote else self.repo.load_error or "本地演示任务 · 仅保存在本机"
         )
 
-        footer.setStyleSheet(
+        self.footer.setStyleSheet(
             "color:#A89CBD;font-size:11px;"
         )
 
-        root.addWidget(footer)
+        root.addWidget(self.footer)
 
         # 信号连接
 
@@ -592,6 +616,23 @@ class TaskPanel(QDialog):
         )
 
         self.refresh()
+
+    @property
+    def has_snapshot(self):
+        return self._remote_tasks is not None
+
+    def get_tasks(self):
+        if self.remote:
+            return [dict(task) for task in self._remote_tasks or []]
+        return self.repo.get_all()
+
+    def apply_remote_tasks(self, tasks):
+        if self.remote and tasks is not None:
+            self._remote_tasks = [dict(task) for task in tasks]
+            stamp = datetime.now().strftime("%H:%M:%S")
+            self.footer.setText(f"AgentArts 任务 · 最近完整清单 {stamp}")
+            self.refresh()
+            self.tasks_changed.emit()
 
     def create_stat_card(self, name):
 
@@ -635,7 +676,7 @@ class TaskPanel(QDialog):
 
     def refresh(self, *_):
 
-        all_tasks = self.repo.get_all()
+        all_tasks = self.get_tasks()
 
         pending = [
             task for task in all_tasks
@@ -650,6 +691,10 @@ class TaskPanel(QDialog):
         self.total_value.setText(str(len(all_tasks)))
         self.pending_value.setText(str(len(pending)))
         self.completed_value.setText(str(len(completed)))
+
+        if self.remote and not self.has_snapshot:
+            for value in (self.total_value, self.pending_value, self.completed_value):
+                value.setText("—")
 
         status = self.filter_combo.currentData()
 
@@ -747,6 +792,15 @@ class TaskPanel(QDialog):
             delete_button = QPushButton("删除")
             delete_button.setObjectName("DangerButton")
 
+            if self.remote:
+                toggle_button.setDisabled(is_completed)
+                edit_button.setDisabled(True)
+                delete_button.setDisabled(True)
+                for button in (edit_button, delete_button):
+                    button.setToolTip("当前后端不提供此操作")
+                if is_completed:
+                    toggle_button.setToolTip("当前后端不支持恢复任务")
+
             toggle_button.clicked.connect(
                 lambda checked=False, tid=task_id:
                 self.toggle_task(tid)
@@ -781,6 +835,10 @@ class TaskPanel(QDialog):
                 "当前筛选条件下没有任务。"
             )
 
+        elif self.remote and not tasks:
+            self.empty_label.setText(
+                "当前完整清单中没有任务。" if self.has_snapshot else "等待智能体返回完整清单。点击“查询任务”可前往聊天。"
+            )
         elif not tasks:
             self.empty_label.setText(
                 "这里还没有任务，点击右上角创建第一个任务吧！"
@@ -788,19 +846,21 @@ class TaskPanel(QDialog):
 
     def add_task(self):
         """创建新任务并通知所有视图刷新。"""
+        if self.remote:
+            self.chat_requested.emit("请帮我添加任务：")
+            return False
         dialog = TaskEditDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
 
-        self.repo.add_task(dialog.get_data())
-        self.refresh()
-        self.tasks_changed.emit()
-        return True
+        return self._change(self.repo.add_task, dialog.get_data())
 
     def edit_task(self, task_id):
         """编辑本地演示任务。远程任务编辑需后端提供对应 MCP 工具。"""
+        if self.remote:
+            return False
         task = next(
-            (item for item in self.repo.get_all()
+            (item for item in self.get_tasks()
              if item["task_id"] == task_id),
             None,
         )
@@ -811,21 +871,21 @@ class TaskPanel(QDialog):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
 
-        self.repo.update_task(task_id, dialog.get_data())
-        self.refresh()
-        self.tasks_changed.emit()
-        return True
+        return self._change(self.repo.update_task, task_id, dialog.get_data())
 
     def toggle_task(self, task_id):
         """切换任务完成状态并通知聊天窗口。"""
-        changed = self.repo.toggle_task(task_id)
-        if changed:
-            self.refresh()
-            self.tasks_changed.emit()
-        return changed
+        if self.remote:
+            task = next((t for t in self.get_tasks() if t["task_id"] == task_id), None)
+            if task and task["status"] == "pending":
+                self.chat_requested.emit(f"请完成任务「{task['title']}」（任务 ID：{task_id}）。")
+            return False
+        return self._change(self.repo.toggle_task, task_id)
 
     def delete_task(self, task_id):
         """删除本地演示任务。远程删除需后端提供对应 MCP 工具。"""
+        if self.remote:
+            return False
         answer = QMessageBox.question(
             self,
             "删除任务",
@@ -835,8 +895,17 @@ class TaskPanel(QDialog):
         if answer != QMessageBox.StandardButton.Yes:
             return False
 
-        changed = self.repo.delete_task(task_id)
+        return self._change(self.repo.delete_task, task_id)
+
+    def _change(self, operation, *args):
+        try:
+            changed = bool(operation(*args))
+        except (OSError, ValueError) as exc:
+            logger.warning("Demo task update failed (%s)", type(exc).__name__)
+            QMessageBox.warning(self, "任务未保存", "无法更新本地演示文件，请检查文件内容和写入权限后重试。")
+            return False
         if changed:
+            self.footer.setText("本地演示任务 · 仅保存在本机")
             self.refresh()
             self.tasks_changed.emit()
         return changed

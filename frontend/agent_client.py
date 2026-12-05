@@ -1,217 +1,231 @@
-"""Configuration-driven AgentArts HTTP client.
-
-The AgentArts endpoint and wire format are intentionally supplied by the
-environment.  This module does not guess a service URL, request schema, or
-credential.  Until those values are supplied, the desktop UI remains in an
-explicit demo mode.
-"""
-
+"""HTTP transport for the AgentArts contract supplied by the deployment owner."""
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import re
 import socket
+from collections.abc import Iterator
 from dataclasses import dataclass
 from string import Formatter
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 logger = logging.getLogger(__name__)
 
 
 class AgentClientError(RuntimeError):
-    """Base error raised by the AgentArts adapter."""
+    """A user-facing error that can safely be shown in the desktop UI."""
 
 
 class AgentConfigurationError(AgentClientError):
-    """Required endpoint or request template is missing."""
+    pass
 
 
 class AgentNetworkError(AgentClientError):
-    """The endpoint could not be reached or returned an HTTP error."""
+    pass
 
 
 class AgentTimeoutError(AgentNetworkError):
-    """The endpoint did not respond before the configured timeout."""
+    pass
 
 
 @dataclass(frozen=True)
 class AgentReply:
-    """Normalized response exposed to the UI."""
-
     text: str
     raw: Any
+    tasks: list[dict] | None = None
+    snapshot_warning: str = ""
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # Credentials are scoped to the configured endpoint.
+
+
+def field(data, path):
+    """Resolve an explicitly configured dotted path (indices address arrays)."""
+    for key in path.split(".") if path else ():
+        if isinstance(data, dict) and key in data:
+            data = data[key]
+        elif isinstance(data, list) and key.isascii() and key.isdecimal() and int(key) < len(data):
+            data = data[int(key)]
+        else:
+            return None
+    return data
+
+
+def complete_snapshot(data, user_id):
+    """Accept only a full get_tasks(all) result per docs/api_contract.md."""
+    if not isinstance(data, dict) or data.get("ok") is not True or data.get("status") != "all":
+        return None
+    tasks = data.get("tasks")
+    if (not isinstance(tasks, list) or type(data.get("count")) is not int
+            or data["count"] != len(tasks) or data.get("has_more") or data.get("next_cursor")):
+        return None
+    ids = set()
+    owners = set()
+    for row in tasks:
+        if not isinstance(row, dict):
+            return None
+        if not all(isinstance(row.get(key), str) and row[key].strip()
+                   for key in ("task_id", "title", "user_id")):
+            return None
+        tid = row["task_id"]
+        if (tid in ids or row.get("status") not in ("pending", "completed")
+                or row.get("priority") not in ("P0", "P1", "P2")
+                or not isinstance(row.get("deadline"), (str, type(None)))
+                or not isinstance(row.get("estimated_minutes"), (int, type(None)))
+                or not isinstance(row.get("description", ""), str)):
+            return None
+        ids.add(tid)
+        owners.add(row["user_id"])
+    if len(owners) > 1 or (owners and user_id and owners != {user_id}):
+        return None
+    return [dict(row) for row in tasks]
 
 
 class AgentClient:
-    """Small synchronous HTTP adapter, safe to call from a worker thread.
+    """Blocking single-response adapter, called by the UI worker.
 
-    ``request_template`` is a JSON object supplied by the integration owner.
-    String values may contain ``{message}``, ``{agent_id}``, and ``{user_id}``.
-    This keeps the desktop client independent from an undocumented AgentArts
-    request schema.
+    iter_reply emits text fragments followed by one complete AgentReply. The
+    default transport emits only the final reply until A supplies a stream contract.
     """
-
     def __init__(
-        self,
-        endpoint: str | None,
-        *,
-        agent_id: str | None = None,
-        api_key: str | None = None,
-        timeout: float = 30.0,
-        request_template: dict[str, Any] | None = None,
-        response_path: str | None = None,
-    ) -> None:
+        self, endpoint: str | None, *, agent_id=None, api_key=None, user_id=None,
+        timeout=30.0, request_template=None, response_path=None, snapshot_path=None,
+        auth_header="Authorization", auth_scheme=None,
+    ):
         self.endpoint = (endpoint or "").strip()
-        self.agent_id = (agent_id or "").strip()
-        self.api_key = (api_key or "").strip()
+        self.agent_id = agent_id or ""
+        self.user_id = user_id or ""
+        self.api_key = api_key or ""
         self.timeout = timeout
         self.request_template = request_template
         self.response_path = (response_path or "").strip()
+        self.snapshot_path = (snapshot_path or "").strip()
+        self.auth_header = auth_header
+        if auth_scheme is None:
+            auth_scheme = "Bearer" if auth_header.lower() == "authorization" else ""
+        self.auth_scheme = auth_scheme
 
     @classmethod
-    def from_env(cls) -> "AgentClient":
+    def from_env(cls):
         endpoint = os.getenv("AGENTARTS_API_URL", "").strip()
-        template_text = os.getenv("AGENTARTS_REQUEST_TEMPLATE_JSON", "").strip()
-        template = None
-        if template_text:
-            try:
-                parsed = json.loads(template_text)
-            except json.JSONDecodeError as exc:
-                raise AgentConfigurationError(
-                    "AGENTARTS_REQUEST_TEMPLATE_JSON 不是有效 JSON"
-                ) from exc
-            if not isinstance(parsed, dict):
-                raise AgentConfigurationError(
-                    "AGENTARTS_REQUEST_TEMPLATE_JSON 必须是 JSON 对象"
-                )
-            template = parsed
-
-        timeout_text = os.getenv("AGENTARTS_TIMEOUT_SECONDS", "30")
+        raw = os.getenv("AGENTARTS_REQUEST_TEMPLATE_JSON", "").strip()
+        settings = {k: v for k, v in os.environ.items() if k.startswith("AGENTARTS_") and v.strip()}
+        if not endpoint and not raw and not (settings.keys() - {"AGENTARTS_TIMEOUT_SECONDS", "AGENTARTS_AUTH_HEADER", "AGENTARTS_AUTH_SCHEME"}):
+            return cls(None)
+        if not endpoint or not raw:
+            raise AgentConfigurationError("请同时配置 AgentArts 地址和请求模板")
         try:
-            timeout = max(1.0, float(timeout_text))
-        except ValueError as exc:
-            raise AgentConfigurationError(
-                "AGENTARTS_TIMEOUT_SECONDS 必须是数字"
-            ) from exc
-
-        return cls(
-            endpoint,
-            agent_id=os.getenv("AGENTARTS_AGENT_ID"),
-            api_key=os.getenv("AGENTARTS_API_KEY") or os.getenv("AGENTARTS_TOKEN"),
-            timeout=timeout,
-            request_template=template,
-            response_path=os.getenv("AGENTARTS_RESPONSE_PATH"),
-        )
+            template = json.loads(raw)
+            timeout = float(os.getenv("AGENTARTS_TIMEOUT_SECONDS", "30"))
+        except (TypeError, ValueError) as exc:
+            raise AgentConfigurationError("请检查请求模板 JSON 和超时秒数") from exc
+        if not isinstance(template, dict) or not math.isfinite(timeout) or timeout <= 0:
+            raise AgentConfigurationError("请求模板应为 JSON 对象，超时应为有限正数")
+        return cls(endpoint, agent_id=os.getenv("AGENTARTS_AGENT_ID"),
+                   user_id=os.getenv("AGENTARTS_USER_ID"), timeout=timeout,
+                   api_key=os.getenv("AGENTARTS_API_KEY") or os.getenv("AGENTARTS_TOKEN"),
+                   request_template=template, response_path=os.getenv("AGENTARTS_RESPONSE_PATH"),
+                   snapshot_path=os.getenv("AGENTARTS_SNAPSHOT_PATH"),
+                   auth_header=os.getenv("AGENTARTS_AUTH_HEADER") or "Authorization",
+                   auth_scheme=os.getenv("AGENTARTS_AUTH_SCHEME"))
 
     @property
-    def configured(self) -> bool:
+    def configured(self):
         return bool(self.endpoint and self.request_template is not None)
 
     @property
-    def mode_label(self) -> str:
-        return "AgentArts 已配置" if self.configured else "演示模式 · 待配置 AgentArts"
+    def mode_label(self):
+        return "AgentArts 已配置" if self.configured else "本地演示 · 待配置 AgentArts"
 
-    def send_message(self, message: str, *, user_id: str | None = None) -> AgentReply:
-        if not self.endpoint:
-            raise AgentConfigurationError("未配置 AGENTARTS_API_URL")
-        if self.request_template is None:
-            raise AgentConfigurationError(
-                "未配置 AGENTARTS_REQUEST_TEMPLATE_JSON，无法确定 AgentArts 请求格式"
-            )
-
-        payload = self._render(self.request_template, message, user_id)
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-            headers["X-API-Key"] = self.api_key
-
-        request = Request(self.endpoint, data=body, headers=headers, method="POST")
-        try:
-            with urlopen(request, timeout=self.timeout) as response:
-                response_body = response.read().decode("utf-8")
-        except socket.timeout as exc:
-            logger.warning("AgentArts request timed out after %s seconds", self.timeout)
-            raise AgentTimeoutError("AgentArts 请求超时，请稍后重试") from exc
-        except HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-            logger.warning("AgentArts returned HTTP %s: %s", exc.code, detail)
-            raise AgentNetworkError(
-                f"AgentArts 返回 HTTP {exc.code}: {detail or exc.reason}"
-            ) from exc
-        except URLError as exc:
-            logger.warning("AgentArts connection failed: %s", exc.reason)
-            raise AgentNetworkError(f"无法连接 AgentArts：{exc.reason}") from exc
-        except TimeoutError as exc:
-            logger.warning("AgentArts request timed out")
-            raise AgentTimeoutError("AgentArts 请求超时，请稍后重试") from exc
-
-        return self._normalize_response(response_body)
-
-    def _render(self, value: Any, message: str, user_id: str | None) -> Any:
-        context = {
-            "message": message,
-            "agent_id": self.agent_id,
-            "user_id": user_id or "",
-        }
+    def _render(self, value, message, user_id, used_fields=None):
+        context = {"message": message, "agent_id": self.agent_id, "user_id": user_id or self.user_id}
         if isinstance(value, dict):
-            return {key: self._render(item, message, user_id) for key, item in value.items()}
+            return {k: self._render(v, message, user_id, used_fields) for k, v in value.items()}
         if isinstance(value, list):
-            return [self._render(item, message, user_id) for item in value]
+            return [self._render(v, message, user_id, used_fields) for v in value]
         if isinstance(value, str):
-            fields = {field for _, field, _, _ in Formatter().parse(value) if field}
-            unknown = fields.difference(context)
-            if unknown:
-                raise AgentConfigurationError(
-                    f"请求模板包含未知变量：{', '.join(sorted(unknown))}"
-                )
-            return value.format(**context)
+            try:
+                for _, name, spec, conv in Formatter().parse(value):
+                    if used_fields is not None and name is not None:
+                        used_fields.add(name)
+                    if name is not None and (name not in context or not context[name] or spec or conv):
+                        raise AgentConfigurationError("模板变量未知、缺少取值或包含不支持的格式")
+                return value.format(**context)
+            except ValueError as exc:
+                raise AgentConfigurationError("请求模板的占位符格式有误") from exc
         return value
 
-    def _normalize_response(self, text: str) -> AgentReply:
+    def iter_reply(self, message, *, user_id=None) -> Iterator[str | AgentReply]:
+        """An event decoder can yield text fragments before its final reply here."""
+        yield self.send_message(message, user_id=user_id)
+
+    def send_message(self, message, *, user_id=None):
+        if not self.configured:
+            raise AgentConfigurationError("缺少 AgentArts 地址或请求模板")
+        try:
+            url = urlsplit(self.endpoint)
+            if not url.hostname or url.username or url.password or url.scheme not in ("http", "https"):
+                raise ValueError()
+            if url.scheme == "http" and url.hostname not in ("127.0.0.1", "localhost", "::1"):
+                raise ValueError()
+        except ValueError as exc:
+            raise AgentConfigurationError("请提供 HTTPS 服务地址或本机 HTTP 测试地址") from exc
+        used_fields = set()
+        payload = self._render(self.request_template, message, user_id, used_fields)
+        if "message" not in used_fields:
+            raise AgentConfigurationError("请求模板缺少 {message}，无法发送用户输入")
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/plain"}
+        if self.api_key:
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", self.auth_header):
+                raise AgentConfigurationError("鉴权头名称格式无效")
+            headers[self.auth_header] = " ".join(s for s in (self.auth_scheme, self.api_key) if s)
+        try:
+            req = Request(self.endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                          method="POST", headers=headers)
+            with build_opener(_NoRedirect()).open(req, timeout=self.timeout) as response:
+                mime = response.headers.get_content_type()
+                if mime not in ("application/json", "text/plain") and not mime.endswith("+json"):
+                    raise AgentNetworkError("服务返回了不支持的内容类型，请核对部署协议")
+                raw = response.read(2 * 1024 * 1024 + 1)
+                if len(raw) > 2 * 1024 * 1024:
+                    raise AgentNetworkError("AgentArts 响应超过桌面端的 2 MiB 上限")
+                body = raw.decode("utf-8")
+        except HTTPError as exc:
+            exc.close()
+            logger.warning("AgentArts HTTP %s", exc.code)
+            raise AgentNetworkError(f"AgentArts 返回 HTTP {exc.code}，请核对访问权限和服务状态") from None
+        except (socket.timeout, TimeoutError):
+            raise AgentTimeoutError("AgentArts 请求超时，请检查任务状态后再重试") from None
+        except URLError as exc:
+            if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                raise AgentTimeoutError("AgentArts 请求超时，请检查任务状态后再重试") from None
+            raise AgentNetworkError("无法连接 AgentArts，请检查网络、证书及服务地址") from None
+        except ValueError:
+            raise AgentNetworkError("AgentArts 地址、请求头或响应编码格式有误") from None
+        except OSError:
+            raise AgentNetworkError("AgentArts 网络连接中断，请稍后检查任务状态") from None
+        return self._normalize_response(body, user_id=user_id, plain=mime == "text/plain")
+
+    def _normalize_response(self, text, *, user_id=None, plain=False):
+        if plain and not self.response_path and text.strip():
+            return AgentReply(text.strip(), text)
         try:
             data = json.loads(text)
-        except json.JSONDecodeError:
-            if text.strip():
-                return AgentReply(text=text.strip(), raw=text)
-            raise AgentNetworkError("AgentArts 返回了空响应")
-
-        value: Any = data
-        if self.response_path:
-            for part in self.response_path.split("."):
-                if not isinstance(value, dict) or part not in value:
-                    raise AgentNetworkError(
-                        f"AgentArts 响应缺少配置的字段路径：{self.response_path}"
-                    )
-                value = value[part]
-        else:
-            value = self._find_text(data)
-
-        if isinstance(value, str) and value.strip():
-            return AgentReply(text=value.strip(), raw=data)
-        raise AgentNetworkError("AgentArts 响应中没有可显示的文本")
-
-    def _find_text(self, value: Any) -> Any:
-        if isinstance(value, str):
-            return value
-        if isinstance(value, list):
-            for item in value:
-                found = self._find_text(item)
-                if found:
-                    return found
-            return None
-        if isinstance(value, dict):
-            for key in ("reply", "response", "message", "text", "content"):
-                if key in value:
-                    found = self._find_text(value[key])
-                    if found:
-                        return found
-            for item in value.values():
-                found = self._find_text(item)
-                if found:
-                    return found
-        return None
+        except ValueError:
+            raise AgentNetworkError("AgentArts 响应为空或不是配置所需的 JSON") from None
+        msg = field(data, self.response_path)
+        if not isinstance(msg, str) or not msg.strip():
+            raise AgentNetworkError("没有找到回复文本，请核对 AGENTARTS_RESPONSE_PATH")
+        obj = field(data, self.snapshot_path) if self.snapshot_path else None
+        tasks = complete_snapshot(obj, user_id or self.user_id) if obj is not None else None
+        warning = "未收到有效的完整任务清单，保留上一次显示。" if obj is not None and tasks is None else ""
+        return AgentReply(msg.strip(), data, tasks, warning)
