@@ -2,8 +2,9 @@ import sys
 import math
 import time
 import html
+import logging
 
-from PySide6.QtCore import Qt, QRectF, QPointF, QTimer
+from PySide6.QtCore import Qt, QRectF, QPointF, QTimer, QThread, Signal
 from PySide6.QtGui import (
     QPainter,
     QColor,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QWidget,
     QDialog,
+    QMessageBox,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -30,13 +32,48 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
 )
-from task_panel import TaskPanel
+try:
+    from .task_panel import TaskPanel
+    from .agent_client import AgentClient, AgentClientError
+except ImportError:  # 支持直接运行 python frontend/main.py
+    from task_panel import TaskPanel
+    from agent_client import AgentClient, AgentClientError
+
+
+logger = logging.getLogger(__name__)
+
+
+class AgentReplyThread(QThread):
+    """Run the blocking AgentClient request away from the Qt GUI thread."""
+
+    succeeded = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, client, message, parent=None):
+        super().__init__(parent)
+        self.client = client
+        self.message = message
+
+    def run(self):
+        try:
+            reply = self.client.send_message(self.message)
+        except AgentClientError as exc:
+            logger.warning("AgentArts request failed: %s", exc)
+            self.failed.emit(str(exc))
+        except Exception:
+            logger.exception("Unexpected AgentArts request failure")
+            self.failed.emit("AgentArts 请求出现未预期错误，请查看日志")
+        else:
+            self.succeeded.emit(reply.text)
 
 # ==========================================
 # 小工具：消息气泡
 # ==========================================
 
+
 class MessageBubble(QWidget):
+    """灵伴聊天消息气泡：支持左右分区、头像和时间"""
+
     def __init__(self, sender: str, text: str, timestamp: str):
         super().__init__()
 
@@ -44,78 +81,148 @@ class MessageBubble(QWidget):
         self.text = text
         self.timestamp = timestamp
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(4)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Preferred
+        )
 
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 4, 0, 4)
+        outer.setSpacing(6)
+
+        # 消息时间
         time_label = QLabel(timestamp)
+        time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         time_label.setStyleSheet("""
-            color: #9D90BC;
+            color: #A49AB8;
             font-size: 11px;
             font-family: "Microsoft YaHei UI";
         """)
-        time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         outer.addWidget(time_label)
 
+        # 消息横向布局
         row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
+        row.setContentsMargins(4, 0, 4, 0)
+        row.setSpacing(9)
 
+        is_user = sender == "user"
+
+        # 头像
+        avatar = QLabel("我" if is_user else "灵")
+        avatar.setFixedSize(34, 34)
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        if is_user:
+            avatar.setStyleSheet("""
+                background: #8D71E8;
+                color: white;
+                border-radius: 17px;
+                font-size: 13px;
+                font-weight: 700;
+            """)
+        else:
+            avatar.setStyleSheet("""
+                background: #EDE5FF;
+                color: #7258B5;
+                border-radius: 17px;
+                font-size: 13px;
+                font-weight: 700;
+            """)
+
+        # 消息气泡
         bubble = QFrame()
-        bubble_layout = QVBoxLayout(bubble)
-        bubble_layout.setContentsMargins(14, 10, 14, 10)
-        bubble_layout.setSpacing(4)
+        bubble.setObjectName(
+            "UserMessageBubble"
+            if is_user else "AssistantMessageBubble"
+        )
 
-        role_label = QLabel("你" if sender == "user" else "灵伴")
+        bubble_layout = QVBoxLayout(bubble)
+        bubble_layout.setContentsMargins(15, 11, 15, 11)
+        bubble_layout.setSpacing(6)
+
+        # 发送者名称
+        role_label = QLabel("你" if is_user else "灵伴")
         role_label.setStyleSheet("""
             font-size: 12px;
             font-weight: 700;
             font-family: "Microsoft YaHei UI";
         """)
 
+        # 消息正文
         text_label = QLabel(text)
         text_label.setWordWrap(True)
-        text_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        text_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+
         text_label.setStyleSheet("""
             font-size: 14px;
             font-family: "Microsoft YaHei UI";
             line-height: 1.5;
         """)
 
+        if is_user:
+            role_label.setStyleSheet("""
+                color: #F4EEFF;
+                font-size: 12px;
+                font-weight: 700;
+            """)
+            text_label.setStyleSheet("""
+                color: white;
+                font-size: 14px;
+                line-height: 1.5;
+            """)
+
+            bubble.setStyleSheet("""
+                QFrame#UserMessageBubble {
+                    background: #8D71E8;
+                    border: none;
+                    border-radius: 16px;
+                    border-top-right-radius: 5px;
+                }
+            """)
+        else:
+            role_label.setStyleSheet("""
+                color: #806CB0;
+                font-size: 12px;
+                font-weight: 700;
+            """)
+            text_label.setStyleSheet("""
+                color: #493C67;
+                font-size: 14px;
+                line-height: 1.5;
+            """)
+
+            bubble.setStyleSheet("""
+                QFrame#AssistantMessageBubble {
+                    background: white;
+                    border: 1px solid #E8E0F7;
+                    border-radius: 16px;
+                    border-top-left-radius: 5px;
+                }
+            """)
+
         bubble_layout.addWidget(role_label)
         bubble_layout.addWidget(text_label)
 
-        bubble.setMaximumWidth(480)
-        bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        bubble.setMaximumWidth(560)
+        bubble.setSizePolicy(
+            QSizePolicy.Policy.Maximum,
+            QSizePolicy.Policy.Preferred
+        )
 
-        if sender == "user":
-            bubble.setStyleSheet("""
-                QFrame {
-                    background: #8D71E8;
-                    border-radius: 16px;
-                    border-top-right-radius: 6px;
-                }
-                QLabel {
-                    color: white;
-                }
-            """)
-            row.addStretch()
-            row.addWidget(bubble)
+        # 用户靠右，灵伴靠左
+        if is_user:
+            row.addStretch(1)
+            row.addWidget(bubble, 0, Qt.AlignmentFlag.AlignTop)
+            row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
         else:
-            bubble.setStyleSheet("""
-                QFrame {
-                    background: white;
-                    border: 1px solid #E6DFF8;
-                    border-radius: 16px;
-                    border-top-left-radius: 6px;
-                }
-                QLabel {
-                    color: #4B3D71;
-                }
-            """)
-            row.addWidget(bubble)
-            row.addStretch()
+            row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
+            row.addWidget(bubble, 0, Qt.AlignmentFlag.AlignTop)
+            row.addStretch(1)
 
         outer.addLayout(row)
+
 
 
 # ==========================================
@@ -141,8 +248,13 @@ class MascotWidget(QWidget):
         self.timer.start(33)
 
         if self.mini:
-            self.setMinimumHeight(200)
-            self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self.setMinimumHeight(135)
+            self.setMaximumHeight(155)
+
+            self.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Fixed
+            )
 
     def set_emotion(self, emotion: str):
         self.emotion = emotion
@@ -490,9 +602,37 @@ class ChatWindow(QDialog):
         super().__init__()
         self.pet_window = pet_window
         self.task_panel = TaskPanel(self)
+        self._request_in_flight = False
+        self._agent_thread = None
+        self._agent_config_error = ""
+        try:
+            self.agent_client = AgentClient.from_env()
+        except AgentClientError as exc:
+            self.agent_client = AgentClient(None)
+            self._agent_config_error = str(exc)
         self.setWindowTitle("LingBan 灵伴")
-        self.resize(1120, 760)
-        self.setMinimumSize(920, 620)
+
+        # 根据电脑屏幕自动计算窗口尺寸
+        screen = QApplication.primaryScreen()
+
+        if screen:
+            available = screen.availableGeometry()
+
+            window_width = min(1120, int(available.width() * 0.90))
+            window_height = min(760, int(available.height() * 0.88))
+
+            self.setMinimumSize(
+                min(820, window_width),
+                min(540, window_height)
+            )
+
+            self.resize(window_width, window_height)
+
+        else:
+            self.resize(1000, 680)
+            self.setMinimumSize(760, 520)
+
+        self.setSizeGripEnabled(True)
 
         self.setStyleSheet("""
             QDialog {
@@ -587,13 +727,19 @@ class ChatWindow(QDialog):
         title_box = QVBoxLayout()
         title = QLabel("灵伴 LingBan")
         title.setStyleSheet("font-size: 28px; font-weight: 800; color: #4A3D72;")
-        subtitle = QLabel("会记事的小纸团伙伴 · 当前为界面演示版（未接入真实 AgentArts）")
+        subtitle = QLabel(
+            "会记事的小纸团伙伴 · "
+            + ("已连接 AgentArts" if self.agent_client.configured
+               else "当前为界面演示版（未接入真实 AgentArts）")
+        )
         subtitle.setStyleSheet("font-size: 14px; color: #7E6FA3;")
         title_box.addWidget(title)
         title_box.addWidget(subtitle)
 
-        status = QLabel("Mock 模式 · 可演示交互与界面")
-        status.setStyleSheet("""
+        self.status_label = QLabel(self.agent_client.mode_label)
+        if self._agent_config_error:
+            self.status_label.setToolTip(self._agent_config_error)
+        self.status_label.setStyleSheet("""
             background: #F2EBFF;
             color: #6B56A8;
             border: 1px solid #E1D6FF;
@@ -604,7 +750,7 @@ class ChatWindow(QDialog):
 
         header_layout.addLayout(title_box)
         header_layout.addStretch()
-        header_layout.addWidget(status)
+        header_layout.addWidget(self.status_label)
 
         root.addWidget(header)
 
@@ -612,21 +758,110 @@ class ChatWindow(QDialog):
         main_row = QHBoxLayout()
         main_row.setSpacing(16)
 
-        # 左侧边栏
+
+        # ==========================================
+        # 左侧边栏：独立滚动式布局
+        # ==========================================
+
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(300)
+
+        sidebar.setSizePolicy(
+            QSizePolicy.Policy.Fixed,
+            QSizePolicy.Policy.Expanding
+        )
+
+        # 左侧边栏外层布局
         sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(18, 18, 18, 18)
-        sidebar_layout.setSpacing(16)
+        sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        sidebar_layout.setSpacing(0)
+
+        # 创建独立滚动区域
+        sidebar_scroll = QScrollArea()
+        sidebar_scroll.setWidgetResizable(True)
+
+        sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        sidebar_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+        sidebar_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+
+        sidebar_scroll.setStyleSheet("""
+            QScrollArea {
+                border: none;
+                background: transparent;
+            }
+
+            QScrollBar:vertical {
+                background: #F1EBFF;
+                width: 7px;
+                margin: 5px 2px;
+                border-radius: 3px;
+            }
+
+            QScrollBar::handle:vertical {
+                background: #C7B5EF;
+                border-radius: 3px;
+                min-height: 30px;
+            }
+
+            QScrollBar::handle:vertical:hover {
+                background: #9B82DC;
+            }
+
+            QScrollBar::add-line:vertical,
+            QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+
+            QScrollBar::add-page:vertical,
+            QScrollBar::sub-page:vertical {
+                background: transparent;
+            }
+        """)
+
+        # 创建滚动区域内部容器
+        sidebar_content = QWidget()
+        sidebar_content.setObjectName("SidebarContent")
+
+        sidebar_content_layout = QVBoxLayout(sidebar_content)
+        sidebar_content_layout.setContentsMargins(14, 14, 14, 14)
+        sidebar_content_layout.setSpacing(12)
+
+        # ==========================================
+        # 1. 今日灵伴
+        # ==========================================
 
         preview_title = QLabel("今日灵伴")
-        preview_title.setStyleSheet("font-size: 18px; font-weight: 700;")
+        preview_title.setStyleSheet(
+            "font-size: 18px; font-weight: 700;"
+        )
 
+        # 桌宠预览
         self.preview = MascotWidget(mini=True)
+
+        # 缩小预览区域，避免占据过多空间
+        self.preview.setMinimumHeight(125)
+        self.preview.setMaximumHeight(150)
+
+        self.preview.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Fixed
+        )
+
         self.preview.set_emotion(self.pet_window.emotion)
 
+        # ==========================================
+        # 2. 当前心情
+        # ==========================================
+
         self.mood_label = QLabel("当前心情：平静")
+
         self.mood_label.setStyleSheet("""
             background: #F8F3FF;
             border: 1px solid #E8DEFF;
@@ -636,128 +871,366 @@ class ChatWindow(QDialog):
             font-size: 14px;
         """)
 
+        # 心情按钮第一行
         mood_buttons_row1 = QHBoxLayout()
+        mood_buttons_row1.setSpacing(8)
+
         self.btn_calm = QPushButton("放松")
         self.btn_normal = QPushButton("平静")
+
+        # 心情按钮第二行
+        mood_buttons_row2 = QHBoxLayout()
+        mood_buttons_row2.setSpacing(8)
+
         self.btn_happy = QPushButton("开心")
         self.btn_excited = QPushButton("激动")
 
-        for btn in [self.btn_calm, self.btn_normal, self.btn_happy, self.btn_excited]:
+        # 统一按钮样式
+        for btn in [
+            self.btn_calm,
+            self.btn_normal,
+            self.btn_happy,
+            self.btn_excited
+        ]:
             btn.setObjectName("SoftButton")
+            btn.setMinimumHeight(38)
 
         mood_buttons_row1.addWidget(self.btn_calm)
         mood_buttons_row1.addWidget(self.btn_normal)
 
-        mood_buttons_row2 = QHBoxLayout()
         mood_buttons_row2.addWidget(self.btn_happy)
         mood_buttons_row2.addWidget(self.btn_excited)
 
+        # ==========================================
+        # 3. 任务概览
+        # ==========================================
+
         task_card = QFrame()
         task_card.setObjectName("Card")
+
         task_layout = QVBoxLayout(task_card)
-        task_layout.setContentsMargins(14, 14, 14, 14)
-        task_layout.setSpacing(10)
+        task_layout.setContentsMargins(12, 12, 12, 12)
+        task_layout.setSpacing(8)
 
-        task_title = QLabel("任务概览（演示）")
-        task_title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        task_title = QLabel("任务概览")
+        task_title.setStyleSheet(
+            "font-size: 16px; font-weight: 700;"
+        )
 
-        task_hint = QLabel("后续这里会接入成员 A 的 AgentArts 与成员 C 的任务数据。")
-        task_hint.setWordWrap(True)
-        task_hint.setStyleSheet("font-size: 13px; color: #7C6E9C;")
+        # 任务统计信息
+        self.task_hint = QLabel("正在读取任务...")
 
+        self.task_hint.setWordWrap(True)
+
+        self.task_hint.setStyleSheet(
+            "font-size: 13px; color: #7C6E9C;"
+        )
+
+        # 真实任务列表
         self.task_list = QListWidget()
-        self.task_list.addItem(QListWidgetItem("交实验报告 · P1 · 明天下午"))
-        self.task_list.addItem(QListWidgetItem("优化灵伴前端界面 · 进行中"))
-        self.task_list.addItem(QListWidgetItem("准备创新赛演示内容 · P0"))
+
+        self.task_list.setMinimumHeight(85)
+        self.task_list.setMaximumHeight(135)
+
+        self.task_list.setToolTip(
+            "选择一个待完成任务，可以使用快捷操作"
+        )
 
         task_layout.addWidget(task_title)
-        task_layout.addWidget(task_hint)
+        task_layout.addWidget(self.task_hint)
         task_layout.addWidget(self.task_list)
+
+        # ==========================================
+        # 4. 快捷操作
+        # ==========================================
 
         quick_card = QFrame()
         quick_card.setObjectName("Card")
+
         quick_layout = QVBoxLayout(quick_card)
-        quick_layout.setContentsMargins(14, 14, 14, 14)
-        quick_layout.setSpacing(10)
+        quick_layout.setContentsMargins(12, 12, 12, 12)
+        quick_layout.setSpacing(8)
 
-        quick_title = QLabel("快捷演示")
-        quick_title.setStyleSheet("font-size: 16px; font-weight: 700;")
+        quick_title = QLabel("快捷操作")
 
-        self.quick_add = QPushButton("模拟：创建任务")
-        self.quick_view = QPushButton("模拟：查看任务")
-        self.quick_done = QPushButton("模拟：完成任务")
+        quick_title.setStyleSheet(
+            "font-size: 16px; font-weight: 700;"
+        )
 
-        self.quick_add.setObjectName("SoftButton")
-        self.quick_view.setObjectName("SoftButton")
-        self.quick_done.setObjectName("SoftButton")
+        # 创建快捷操作按钮
+        self.quick_add = QPushButton("＋ 新建任务")
+        self.quick_view = QPushButton("查看全部任务")
+        self.quick_done = QPushButton("完成选中任务")
+
+        for btn in [
+            self.quick_add,
+            self.quick_view,
+            self.quick_done
+        ]:
+            btn.setObjectName("SoftButton")
+            btn.setMinimumHeight(38)
 
         quick_layout.addWidget(quick_title)
         quick_layout.addWidget(self.quick_add)
         quick_layout.addWidget(self.quick_view)
         quick_layout.addWidget(self.quick_done)
 
-        sidebar_layout.addWidget(preview_title)
-        sidebar_layout.addWidget(self.preview)
-        sidebar_layout.addWidget(self.mood_label)
-        sidebar_layout.addLayout(mood_buttons_row1)
-        sidebar_layout.addLayout(mood_buttons_row2)
-        sidebar_layout.addWidget(task_card)
-        sidebar_layout.addWidget(quick_card)
-        sidebar_layout.addStretch()
+        # ==========================================
+        # 5. 将所有组件加入内部滚动容器
+        # ==========================================
 
-        # 右侧聊天区域
+        sidebar_content_layout.addWidget(preview_title)
+        sidebar_content_layout.addWidget(self.preview)
+
+        sidebar_content_layout.addWidget(self.mood_label)
+
+        sidebar_content_layout.addLayout(mood_buttons_row1)
+        sidebar_content_layout.addLayout(mood_buttons_row2)
+
+        sidebar_content_layout.addWidget(task_card)
+        sidebar_content_layout.addWidget(quick_card)
+
+        # 内容不足时自动填充，内容超出时允许滚动
+        sidebar_content_layout.addStretch(1)
+
+        # 将内部容器放入滚动区域
+        sidebar_scroll.setWidget(sidebar_content)
+
+        # 将滚动区域放入左侧边栏
+        sidebar_layout.addWidget(sidebar_scroll)
+
+
+
+        # ==========================================
+        # 右侧聊天区域：升级版
+        # ==========================================
+
         right_panel = QFrame()
         right_panel.setObjectName("Card")
+
+        right_panel.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Expanding
+        )
+
         right_layout = QVBoxLayout(right_panel)
-        right_layout.setContentsMargins(18, 18, 18, 18)
+        right_layout.setContentsMargins(20, 18, 20, 18)
         right_layout.setSpacing(12)
 
+        # ==========================================
+        # 1. 聊天标题栏
+        # ==========================================
+
         chat_title = QLabel("聊天区")
-        chat_title.setStyleSheet("font-size: 20px; font-weight: 700;")
-
-        chat_hint = QLabel("聊天布局已升级为更接近微信 / AI 助手风格，后续可直接接入真实对话接口。")
-        chat_hint.setStyleSheet("font-size: 13px; color: #7C6E9C;")
-
-        chat_header_row = QHBoxLayout()
-
-        chat_header_row.addWidget(chat_title)
-        chat_header_row.addStretch()
+        chat_title.setStyleSheet("""
+            font-size: 21px;
+            font-weight: 700;
+            color: #493C67;
+        """)
 
         self.open_task_panel_btn = QPushButton("任务管理")
         self.open_task_panel_btn.setObjectName("SoftButton")
+        self.open_task_panel_btn.setMinimumHeight(40)
 
+        chat_header_row = QHBoxLayout()
+        chat_header_row.addWidget(chat_title)
+        chat_header_row.addStretch()
         chat_header_row.addWidget(self.open_task_panel_btn)
 
         right_layout.addLayout(chat_header_row)
+
+        # 聊天提示
+        chat_hint = QLabel(
+            "和灵伴聊聊吧，让它帮你记录生活中的每一件小事。"
+        )
+
+        chat_hint.setWordWrap(True)
+
+        chat_hint.setStyleSheet("""
+            font-size: 13px;
+            color: #9588AE;
+        """)
+
         right_layout.addWidget(chat_hint)
+
+        # ==========================================
+        # 2. 聊天消息滚动区域
+        # ==========================================
 
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
 
-        self.message_container = QWidget()
-        self.message_layout = QVBoxLayout(self.message_container)
-        self.message_layout.setContentsMargins(10, 10, 10, 10)
-        self.message_layout.setSpacing(12)
-        self.message_layout.addStretch()
+        self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
 
-        self.scroll_area.setWidget(self.message_container)
-        right_layout.addWidget(self.scroll_area, 1)
+        self.scroll_area.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+
+        self.scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+
+        self.scroll_area.setMinimumHeight(200)
+
+        self.scroll_area.setStyleSheet("""
+            QScrollArea {
+                background: #F8F6FC;
+                border: none;
+                border-radius: 16px;
+            }
+
+            QScrollArea QWidget#qt_scrollarea_viewport {
+                background: #F8F6FC;
+                border-radius: 16px;
+            }
+
+            QScrollBar:vertical {
+                background: #F0EBF8;
+                width: 7px;
+                margin: 5px 2px;
+                border-radius: 3px;
+            }
+
+            QScrollBar::handle:vertical {
+                background: #C7B5EF;
+                border-radius: 3px;
+                min-height: 30px;
+            }
+
+            QScrollBar::handle:vertical:hover {
+                background: #9B82DC;
+            }
+
+            QScrollBar::add-line:vertical,
+            QScrollBar::sub-line:vertical {
+                height: 0px;
+            }
+        """)
+
+        # 消息容器
+        self.message_container = QWidget()
+        self.message_container.setObjectName(
+            "ChatMessageContainer"
+        )
+
+        self.message_container.setStyleSheet(
+            "background: transparent;"
+        )
+
+        self.message_layout = QVBoxLayout(
+            self.message_container
+        )
+
+        self.message_layout.setContentsMargins(
+            14, 16, 14, 16
+        )
+
+        self.message_layout.setSpacing(15)
+
+        # 保证消息从顶部排列
+        self.message_layout.addStretch(1)
+
+        self.scroll_area.setWidget(
+            self.message_container
+        )
+
+        # 消息区域占据剩余空间
+        right_layout.addWidget(
+            self.scroll_area,
+            1
+        )
+
+        # ==========================================
+        # 3. 底部输入区域
+        # ==========================================
 
         input_card = QFrame()
-        input_card.setObjectName("Card")
+        input_card.setObjectName("ChatInputCard")
+
+        input_card.setStyleSheet("""
+            QFrame#ChatInputCard {
+                background: white;
+                border: 1px solid #E8E0F7;
+                border-radius: 17px;
+            }
+        """)
+
         input_layout = QHBoxLayout(input_card)
-        input_layout.setContentsMargins(12, 12, 12, 12)
+
+        input_layout.setContentsMargins(
+            12, 10, 12, 10
+        )
+
         input_layout.setSpacing(10)
 
+        # 输入框
         self.input_edit = QLineEdit()
-        self.input_edit.setPlaceholderText("例如：灵伴，帮我记一下明天下午交实验报告")
 
+        self.input_edit.setPlaceholderText(
+            "输入消息，和灵伴聊聊……"
+        )
+
+        self.input_edit.setClearButtonEnabled(True)
+
+        self.input_edit.setMinimumHeight(46)
+
+        self.input_edit.setStyleSheet("""
+            QLineEdit {
+                background: #FAF8FF;
+                border: 1px solid #E5DCF7;
+                border-radius: 13px;
+                padding: 10px 14px;
+                color: #493C67;
+                font-size: 14px;
+            }
+
+            QLineEdit:focus {
+                border: 1px solid #9B82DC;
+                background: white;
+            }
+        """)
+
+        # 发送按钮
         self.send_btn = QPushButton("发送")
 
-        input_layout.addWidget(self.input_edit, 1)
-        input_layout.addWidget(self.send_btn)
+        self.send_btn.setMinimumSize(84, 46)
 
+        self.send_btn.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+
+        self.send_btn.setStyleSheet("""
+            QPushButton {
+                background: #8D71E8;
+                color: white;
+                border: none;
+                border-radius: 13px;
+                padding: 0px 18px;
+                font-size: 14px;
+                font-weight: 700;
+            }
+
+            QPushButton:hover {
+                background: #785BD0;
+            }
+
+            QPushButton:pressed {
+                background: #684CBF;
+            }
+        """)
+
+        input_layout.addWidget(
+            self.input_edit,
+            1
+        )
+
+        input_layout.addWidget(
+            self.send_btn
+        )
+
+        # 输入区域固定在聊天窗口底部
         right_layout.addWidget(input_card)
+
 
         main_row.addWidget(sidebar)
         main_row.addWidget(right_panel, 1)
@@ -779,10 +1252,23 @@ class ChatWindow(QDialog):
         self.btn_happy.clicked.connect(lambda: self.change_emotion("happy"))
         self.btn_excited.clicked.connect(lambda: self.change_emotion("excited"))
 
-        self.quick_add.clicked.connect(self.mock_add_task)
-        self.quick_view.clicked.connect(self.mock_view_tasks)
-        self.quick_done.clicked.connect(self.mock_done_task)
-        self.open_task_panel_btn.clicked.connect(self.open_task_panel)
+        # 任务管理联动
+        self.quick_add.clicked.connect(self.quick_create_task)
+        self.quick_view.clicked.connect(self.open_task_panel)
+        self.quick_done.clicked.connect(self.complete_selected_task)
+
+        # 任务数据发生变化时，自动刷新聊天窗口
+        self.task_panel.tasks_changed.connect(
+            self.refresh_task_overview
+        )
+
+        # 程序启动时读取真实任务
+        self.refresh_task_overview()
+
+        # 打开任务管理面板
+        self.open_task_panel_btn.clicked.connect(
+            self.open_task_panel
+)
     def get_time_text(self):
         now = time.localtime()
         return time.strftime("%H:%M", now)
@@ -818,20 +1304,160 @@ class ChatWindow(QDialog):
 
         self.add_message("assistant", f"我已经切换到「{mapping.get(emotion, emotion)}」状态啦～")
 
-    def mock_add_task(self):
+
+    def refresh_task_overview(self):
+        """从本地任务仓库读取真实任务并刷新左侧列表"""
+
+        self.task_list.clear()
+
+        # 从任务管理模块获取真实数据
+        tasks = self.task_panel.repo.get_all()
+
+        # 统计任务数量
+        pending_count = sum(
+            1 for task in tasks
+            if task["status"] == "pending"
+        )
+
+        completed_count = sum(
+            1 for task in tasks
+            if task["status"] == "completed"
+        )
+
+        self.task_hint.setText(
+            f"共 {len(tasks)} 项 · "
+            f"待完成 {pending_count} 项 · "
+            f"已完成 {completed_count} 项"
+        )
+
+        # 排序：待完成任务优先，然后按照优先级排序
+        priority_order = {
+            "P0": 0,
+            "P1": 1,
+            "P2": 2
+        }
+
+        tasks.sort(
+            key=lambda task: (
+                task["status"] != "pending",
+                priority_order.get(task["priority"], 3),
+                task.get("deadline") or "9999"
+            )
+        )
+
+        if not tasks:
+            item = QListWidgetItem(
+                "暂时没有任务，点击新建任务添加"
+            )
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.task_list.addItem(item)
+            return
+
+        # 左侧最多展示5条任务
+        for task in tasks[:5]:
+
+            status_text = (
+                "已完成"
+                if task["status"] == "completed"
+                else "待完成"
+            )
+
+            title = task["title"]
+            priority = task["priority"]
+
+            item = QListWidgetItem(
+                f"{title} · {priority} · {status_text}"
+            )
+
+            # 将真实 task_id 存入列表项
+            item.setData(
+                Qt.ItemDataRole.UserRole,
+                task["task_id"]
+            )
+
+            deadline = self.task_panel.format_deadline(
+                task.get("deadline")
+            )
+
+            item.setToolTip(
+                f"任务：{title}\n"
+                f"描述：{task.get('description') or '无'}\n"
+                f"优先级：{priority}\n"
+                f"截止时间：{deadline}\n"
+                f"状态：{status_text}"
+            )
+
+            self.task_list.addItem(item)
+
+        if len(tasks) > 5:
+            more_item = QListWidgetItem(
+                f"还有 {len(tasks) - 5} 项任务，请打开任务管理查看"
+            )
+            more_item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.task_list.addItem(more_item)
+
+    def quick_create_task(self):
+        """打开任务管理面板并创建任务"""
+
+        self.open_task_panel()
+
+        QTimer.singleShot(
+            0,
+            self.task_panel.add_task
+        )
+
+    def complete_selected_task(self):
+        """完成左侧列表中选中的待办任务"""
+
+        item = self.task_list.currentItem()
+
+        if item is None:
+            QMessageBox.information(
+                self,
+                "提示",
+                "请先在左侧任务概览中选择一个任务。"
+            )
+            return
+
+        task_id = item.data(
+            Qt.ItemDataRole.UserRole
+        )
+
+        if not task_id:
+            return
+
+        # 根据 task_id 找到真正的任务
+        task = next(
+            (
+                t for t in self.task_panel.repo.get_all()
+                if t["task_id"] == task_id
+            ),
+            None
+        )
+
+        if not task:
+            self.refresh_task_overview()
+            return
+
+        if task["status"] == "completed":
+            QMessageBox.information(
+                self,
+                "提示",
+                "这个任务已经完成啦！"
+            )
+            return
+
+        # 调用任务管理模块真正完成任务
+        self.task_panel.toggle_task(task_id)
+
         self.pet_window.play_happy()
         self.preview.play_happy()
-        self.add_message("assistant", "【模拟 add_task】\n好的，我已经帮你记下一个任务啦！\n后续接入 AgentArts 后，我会把自然语言自动整理成真正的任务信息。")
 
-    def mock_view_tasks(self):
-        self.pet_window.set_emotion("normal")
-        self.preview.set_emotion("normal")
-        self.add_message("assistant", "【模拟 get_tasks】\n我已经为你整理出当前任务列表：\n1. 交实验报告\n2. 优化灵伴前端界面\n3. 准备创新赛演示内容")
+        self.add_message(
+            "assistant",
+            f"太棒了！任务「{task['title']}」已经完成啦！"
+        )
 
-    def mock_done_task(self):
-        self.pet_window.play_happy()
-        self.preview.play_happy()
-        self.add_message("assistant", "【模拟 complete_task】\n太棒了！我已经把该任务标记为完成。")
     def open_task_panel(self):
 
         self.task_panel.show()
@@ -855,6 +1481,9 @@ class ChatWindow(QDialog):
         return "我收到啦！目前我是界面演示版，已经可以展示聊天、情绪切换和动画效果。下一步我们再把我接入真实的 AgentArts 智能体。", "normal"
 
     def send_message(self):
+        if self._request_in_flight:
+            return
+
         text = self.input_edit.text().strip()
         if not text:
             return
@@ -864,30 +1493,69 @@ class ChatWindow(QDialog):
 
         self.pet_window.start_talking(1500)
         self.preview.start_talking(1500)
+        self._request_in_flight = True
+        self.input_edit.setEnabled(False)
+        self.send_btn.setEnabled(False)
+        self.send_btn.setText("处理中…")
+        self.status_label.setText("正在等待灵伴回复…")
 
-        def do_reply():
-            reply, emotion = self.build_mock_reply(text)
-            self.add_message("assistant", reply)
+        if not self.agent_client.configured:
+            # 明确的本地演示路径：不会伪装成 AgentArts 回复。
+            QTimer.singleShot(420, lambda: self._finish_mock_reply(text))
+            return
 
-            self.pet_window.set_emotion(emotion)
-            self.preview.set_emotion(emotion)
+        self._agent_thread = AgentReplyThread(self.agent_client, text, self)
+        self._agent_thread.succeeded.connect(self._handle_agent_reply)
+        self._agent_thread.failed.connect(self._handle_agent_error)
+        self._agent_thread.finished.connect(self._agent_thread.deleteLater)
+        self._agent_thread.start()
 
-            if emotion == "happy":
-                self.pet_window.play_happy()
-                self.preview.play_happy()
-            elif emotion == "excited":
-                self.pet_window.play_excited()
-                self.preview.play_excited()
+    def _finish_mock_reply(self, text):
+        if not self._request_in_flight:
+            return
+        reply, emotion = self.build_mock_reply(text)
+        self._show_reply(reply, emotion)
+        self._request_finished()
 
-            mood_name = {
-                "calm": "放松",
-                "normal": "平静",
-                "happy": "开心",
-                "excited": "激动"
-            }
-            self.mood_label.setText(f"当前心情：{mood_name.get(emotion, '平静')}")
+    def _handle_agent_reply(self, reply):
+        self._show_reply(reply, "normal")
+        self._request_finished()
 
-        QTimer.singleShot(520, do_reply)
+    def _handle_agent_error(self, message):
+        self.add_message("assistant", f"请求失败：{message}")
+        self._request_finished()
+        self.status_label.setText("AgentArts 请求失败")
+
+    def _show_reply(self, reply, emotion):
+        self.add_message("assistant", reply)
+        self.pet_window.set_emotion(emotion)
+        self.preview.set_emotion(emotion)
+        if emotion == "happy":
+            self.pet_window.play_happy()
+            self.preview.play_happy()
+        elif emotion == "excited":
+            self.pet_window.play_excited()
+            self.preview.play_excited()
+        mood_name = {
+            "calm": "放松",
+            "normal": "平静",
+            "happy": "开心",
+            "excited": "激动",
+        }
+        self.mood_label.setText(f"当前心情：{mood_name.get(emotion, '平静')}")
+
+    def _request_finished(self):
+        self._request_in_flight = False
+        self.input_edit.setEnabled(True)
+        self.send_btn.setEnabled(True)
+        self.send_btn.setText("发送")
+        self.status_label.setText(self.agent_client.mode_label)
+
+    def closeEvent(self, event):
+        if self._agent_thread and self._agent_thread.isRunning():
+            self._agent_thread.requestInterruption()
+            self._agent_thread.wait(1000)
+        super().closeEvent(event)
 
 
 # ==========================================
@@ -1047,6 +1715,10 @@ class PetWindow(MascotWidget):
 # ==========================================
 
 def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     app = QApplication(sys.argv)
     app.setApplicationName("LingBan 灵伴")
     app.setQuitOnLastWindowClosed(False)

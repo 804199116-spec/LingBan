@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import Qt, QDateTime
+from PySide6.QtCore import Qt, QDateTime, Signal
 from PySide6.QtGui import QColor, QBrush
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
@@ -106,6 +106,7 @@ class TaskRepository:
 
         self.tasks.append(task)
         self.save()
+        return dict(task)
 
     def update_task(self, task_id, data):
 
@@ -115,7 +116,8 @@ class TaskRepository:
 
                 task.update(data)
                 self.save()
-                return
+                return True
+        return False
 
     def toggle_task(self, task_id):
 
@@ -137,16 +139,20 @@ class TaskRepository:
                     task["completed_at"] = None
 
                 self.save()
-                return
+                return True
+        return False
 
     def delete_task(self, task_id):
 
+        before = len(self.tasks)
         self.tasks = [
             task for task in self.tasks
             if task["task_id"] != task_id
         ]
-
+        if len(self.tasks) == before:
+            return False
         self.save()
+        return True
 
 
 # ==========================================
@@ -356,9 +362,9 @@ class TaskEditDialog(QDialog):
 # ==========================================
 
 class TaskPanel(QDialog):
+    tasks_changed = Signal()
 
     def __init__(self, parent=None):
-
         super().__init__(parent)
 
         self.repo = TaskRepository()
@@ -781,57 +787,56 @@ class TaskPanel(QDialog):
             )
 
     def add_task(self):
-
+        """创建新任务并通知所有视图刷新。"""
         dialog = TaskEditDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
 
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-
-            self.repo.add_task(dialog.get_data())
-
-            self.refresh()
+        self.repo.add_task(dialog.get_data())
+        self.refresh()
+        self.tasks_changed.emit()
+        return True
 
     def edit_task(self, task_id):
-
+        """编辑本地演示任务。远程任务编辑需后端提供对应 MCP 工具。"""
         task = next(
-            (
-                item for item in self.repo.get_all()
-                if item["task_id"] == task_id
-            ),
-            None
+            (item for item in self.repo.get_all()
+             if item["task_id"] == task_id),
+            None,
         )
-
         if not task:
-            return
+            return False
 
         dialog = TaskEditDialog(self, task)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
 
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-
-            self.repo.update_task(
-                task_id,
-                dialog.get_data()
-            )
-
-            self.refresh()
+        self.repo.update_task(task_id, dialog.get_data())
+        self.refresh()
+        self.tasks_changed.emit()
+        return True
 
     def toggle_task(self, task_id):
-
-        self.repo.toggle_task(task_id)
-
-        self.refresh()
+        """切换任务完成状态并通知聊天窗口。"""
+        changed = self.repo.toggle_task(task_id)
+        if changed:
+            self.refresh()
+            self.tasks_changed.emit()
+        return changed
 
     def delete_task(self, task_id):
-
+        """删除本地演示任务。远程删除需后端提供对应 MCP 工具。"""
         answer = QMessageBox.question(
             self,
             "删除任务",
             "确定要删除这个任务吗？",
-            QMessageBox.StandardButton.Yes
-            | QMessageBox.StandardButton.No
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
 
-        if answer == QMessageBox.StandardButton.Yes:
-
-            self.repo.delete_task(task_id)
-
+        changed = self.repo.delete_task(task_id)
+        if changed:
             self.refresh()
+            self.tasks_changed.emit()
+        return changed
