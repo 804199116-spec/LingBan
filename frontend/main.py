@@ -46,7 +46,8 @@ logger = logging.getLogger(__name__)
 class AgentReplyThread(QThread):
     """Run the blocking AgentClient request away from the Qt GUI thread."""
 
-    succeeded = Signal(str)
+    partial = Signal(str)
+    succeeded = Signal(object)
     failed = Signal(str)
 
     def __init__(self, client, message, parent=None):
@@ -56,15 +57,19 @@ class AgentReplyThread(QThread):
 
     def run(self):
         try:
-            reply = self.client.send_message(self.message)
+            for event in self.client.iter_reply(self.message):
+                if isinstance(event, str):
+                    self.partial.emit(event)
+                else:
+                    self.succeeded.emit(event)
+                    return
+            raise AgentClientError("AgentArts 响应结束，缺少最终回复")
         except AgentClientError as exc:
             logger.warning("AgentArts request failed: %s", exc)
             self.failed.emit(str(exc))
         except Exception:
             logger.exception("Unexpected AgentArts request failure")
             self.failed.emit("AgentArts 请求出现未预期错误，请查看日志")
-        else:
-            self.succeeded.emit(reply.text)
 
 # ==========================================
 # 小工具：消息气泡
@@ -150,6 +155,8 @@ class MessageBubble(QWidget):
 
         # 消息正文
         text_label = QLabel(text)
+        self.text_label = text_label
+        text_label.setTextFormat(Qt.TextFormat.PlainText)
         text_label.setWordWrap(True)
         text_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
@@ -379,16 +386,35 @@ class MascotWidget(QWidget):
             ]
         else:
             points = [
-                (0.20, 0.08), (0.44, 0.04), (0.68, 0.10), (0.86, 0.20),
-                (0.82, 0.38), (0.94, 0.54), (0.84, 0.76), (0.66, 0.88),
-                (0.44, 0.84), (0.26, 0.92), (0.10, 0.78), (0.15, 0.58),
-                (0.06, 0.38), (0.14, 0.22),
+                (0.18, 0.09), (0.43, 0.04), (0.68, 0.09), (0.86, 0.19),
+                (0.84, 0.38), (0.95, 0.53), (0.86, 0.73), (0.70, 0.88),
+                (0.47, 0.93), (0.25, 0.89), (0.09, 0.75), (0.14, 0.56),
+                (0.07, 0.37), (0.14, 0.20),
             ]
 
         poly = []
         for px, py in points:
             poly.append(QPointF(x + px * w, y + py * h))
         return poly
+
+    def get_paper_path(self, rect: QRectF):
+        """Round the paper outline while keeping each fold landmark."""
+        points = self.get_paper_points(rect)
+        path = QPainterPath()
+
+        def midpoint(first, second):
+            return QPointF(
+                (first.x() + second.x()) * 0.5,
+                (first.y() + second.y()) * 0.5,
+            )
+
+        start = midpoint(points[-1], points[0])
+        path.moveTo(start)
+        for index, point in enumerate(points):
+            next_point = points[(index + 1) % len(points)]
+            path.quadTo(point, midpoint(point, next_point))
+        path.closeSubpath()
+        return path
 
     def draw_face(self, painter: QPainter, rect: QRectF, metrics: dict):
         eye_open = metrics["eye_open_ratio"]
@@ -504,11 +530,7 @@ class MascotWidget(QWidget):
         painter.scale(metrics["scale_x"], metrics["scale_y"])
         painter.translate(-cx, -cy)
 
-        points = self.get_paper_points(rect)
-        polygon = QPolygonF(points)
-
-        path = QPainterPath()
-        path.addPolygon(polygon)
+        path = self.get_paper_path(rect)
 
         # 主体渐变
         body_gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
@@ -587,7 +609,8 @@ class MascotWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         if self.mini:
-            rect = QRectF(20, 10, self.width() - 40, self.height() - 28)
+            # Keep the mini paper ball full and centered in the sidebar card.
+            rect = QRectF(12, 4, self.width() - 24, self.height() - 18)
             self.draw_mascot(painter, rect)
 
         painter.end()
@@ -601,7 +624,6 @@ class ChatWindow(QDialog):
     def __init__(self, pet_window):
         super().__init__()
         self.pet_window = pet_window
-        self.task_panel = TaskPanel(self)
         self._request_in_flight = False
         self._agent_thread = None
         self._agent_config_error = ""
@@ -610,6 +632,10 @@ class ChatWindow(QDialog):
         except AgentClientError as exc:
             self.agent_client = AgentClient(None)
             self._agent_config_error = str(exc)
+        self.task_panel = TaskPanel(self, remote=bool(self.agent_client.configured or self._agent_config_error))
+        self.task_panel.chat_requested.connect(self.prepare_task_message)
+        self._quit_after_reply = False
+        self._stream_bubble = None
         self.setWindowTitle("LingBan 灵伴")
 
         # 根据电脑屏幕自动计算窗口尺寸
@@ -729,7 +755,7 @@ class ChatWindow(QDialog):
         title.setStyleSheet("font-size: 28px; font-weight: 800; color: #4A3D72;")
         subtitle = QLabel(
             "会记事的小纸团伙伴 · "
-            + ("已连接 AgentArts" if self.agent_client.configured
+            + ("使用 AgentArts 配置" if self.task_panel.remote
                else "当前为界面演示版（未接入真实 AgentArts）")
         )
         subtitle.setStyleSheet("font-size: 14px; color: #7E6FA3;")
@@ -738,6 +764,7 @@ class ChatWindow(QDialog):
 
         self.status_label = QLabel(self.agent_client.mode_label)
         if self._agent_config_error:
+            self.status_label.setText("AgentArts 配置错误")
             self.status_label.setToolTip(self._agent_config_error)
         self.status_label.setStyleSheet("""
             background: #F2EBFF;
@@ -1262,13 +1289,19 @@ class ChatWindow(QDialog):
             self.refresh_task_overview
         )
 
-        # 程序启动时读取真实任务
+        if self._agent_config_error:
+            self.add_message("assistant", f"AgentArts 配置错误：{self._agent_config_error}")
+            self.send_btn.setDisabled(True)
+            self.input_edit.setDisabled(True)
+
+        # 初始化任务概览
         self.refresh_task_overview()
 
         # 打开任务管理面板
         self.open_task_panel_btn.clicked.connect(
             self.open_task_panel
-)
+        )
+
     def get_time_text(self):
         now = time.localtime()
         return time.strftime("%H:%M", now)
@@ -1282,6 +1315,7 @@ class ChatWindow(QDialog):
         bubble = MessageBubble(sender, text, self.get_time_text())
         self.message_layout.insertWidget(self.message_layout.count() - 1, bubble)
         self.scroll_to_bottom()
+        return bubble
 
     def change_emotion(self, emotion: str):
         mapping = {
@@ -1306,13 +1340,18 @@ class ChatWindow(QDialog):
 
 
     def refresh_task_overview(self):
-        """从本地任务仓库读取真实任务并刷新左侧列表"""
+        """按任务面板的数据来源刷新左侧列表。"""
 
         self.task_list.clear()
 
-        # 从任务管理模块获取真实数据
-        tasks = self.task_panel.repo.get_all()
+        # 面板与概览使用同一份清单。
+        tasks = self.task_panel.get_tasks()
 
+        if self.task_panel.remote and not self.task_panel.has_snapshot:
+            self.task_hint.setText("AgentArts · 等待完整任务清单")
+            return
+
+        source = "AgentArts 最近清单" if self.task_panel.remote else "本地演示"
         # 统计任务数量
         pending_count = sum(
             1 for task in tasks
@@ -1325,7 +1364,7 @@ class ChatWindow(QDialog):
         )
 
         self.task_hint.setText(
-            f"共 {len(tasks)} 项 · "
+            f"{source} · 共 {len(tasks)} 项 · "
             f"待完成 {pending_count} 项 · "
             f"已完成 {completed_count} 项"
         )
@@ -1429,7 +1468,7 @@ class ChatWindow(QDialog):
         # 根据 task_id 找到真正的任务
         task = next(
             (
-                t for t in self.task_panel.repo.get_all()
+                t for t in self.task_panel.get_tasks()
                 if t["task_id"] == task_id
             ),
             None
@@ -1447,15 +1486,15 @@ class ChatWindow(QDialog):
             )
             return
 
-        # 调用任务管理模块真正完成任务
-        self.task_panel.toggle_task(task_id)
+        if not self.task_panel.toggle_task(task_id):
+            return
 
         self.pet_window.play_happy()
         self.preview.play_happy()
 
         self.add_message(
             "assistant",
-            f"太棒了！任务「{task['title']}」已经完成啦！"
+            f"本地演示任务「{task['title']}」已完成。"
         )
 
     def open_task_panel(self):
@@ -1463,6 +1502,18 @@ class ChatWindow(QDialog):
         self.task_panel.show()
         self.task_panel.raise_()
         self.task_panel.activateWindow()
+
+    def prepare_task_message(self, draft):
+        if self._agent_config_error or self._request_in_flight:
+            return
+        if self.input_edit.text().strip():
+            QMessageBox.information(self, "已有草稿", "请先发送或清空当前输入，再选择任务操作。")
+            return
+        self.task_panel.hide()
+        self.pet_window.open_chat()
+        self.input_edit.setText(draft)
+        self.input_edit.setFocus()
+
     def build_mock_reply(self, user_text: str):
         lower_text = user_text.lower()
 
@@ -1481,7 +1532,7 @@ class ChatWindow(QDialog):
         return "我收到啦！目前我是界面演示版，已经可以展示聊天、情绪切换和动画效果。下一步我们再把我接入真实的 AgentArts 智能体。", "normal"
 
     def send_message(self):
-        if self._request_in_flight:
+        if self._request_in_flight or self._agent_config_error:
             return
 
         text = self.input_edit.text().strip()
@@ -1505,29 +1556,45 @@ class ChatWindow(QDialog):
             return
 
         self._agent_thread = AgentReplyThread(self.agent_client, text, self)
+        self._agent_thread.partial.connect(self._handle_agent_delta)
         self._agent_thread.succeeded.connect(self._handle_agent_reply)
         self._agent_thread.failed.connect(self._handle_agent_error)
-        self._agent_thread.finished.connect(self._agent_thread.deleteLater)
+        self._agent_thread.finished.connect(self._worker_finished)
         self._agent_thread.start()
 
     def _finish_mock_reply(self, text):
         if not self._request_in_flight:
             return
         reply, emotion = self.build_mock_reply(text)
-        self._show_reply(reply, emotion)
+        self._show_reply(f"【本地演示】{reply}", emotion)
         self._request_finished()
 
+    def _handle_agent_delta(self, fragment):
+        if self._stream_bubble is None:
+            self._stream_bubble = self.add_message("assistant", fragment)
+        else:
+            self._stream_bubble.text += fragment
+            self._stream_bubble.text_label.setText(self._stream_bubble.text)
+            self.scroll_to_bottom()
+
     def _handle_agent_reply(self, reply):
-        self._show_reply(reply, "normal")
-        self._request_finished()
+        self._show_reply(reply.text, "normal")
+        if reply.tasks is not None:
+            self.task_panel.apply_remote_tasks(reply.tasks)
+        if reply.snapshot_warning:
+            self.add_message("assistant", reply.snapshot_warning)
 
     def _handle_agent_error(self, message):
         self.add_message("assistant", f"请求失败：{message}")
-        self._request_finished()
         self.status_label.setText("AgentArts 请求失败")
 
     def _show_reply(self, reply, emotion):
-        self.add_message("assistant", reply)
+        if self._stream_bubble is None:
+            self.add_message("assistant", reply)
+        else:
+            self._stream_bubble.text = reply
+            self._stream_bubble.text_label.setText(reply)
+            self.scroll_to_bottom()
         self.pet_window.set_emotion(emotion)
         self.preview.set_emotion(emotion)
         if emotion == "happy":
@@ -1546,16 +1613,34 @@ class ChatWindow(QDialog):
 
     def _request_finished(self):
         self._request_in_flight = False
+        self._stream_bubble = None
         self.input_edit.setEnabled(True)
         self.send_btn.setEnabled(True)
         self.send_btn.setText("发送")
-        self.status_label.setText(self.agent_client.mode_label)
+        self.input_edit.setFocus()
+        if self.status_label.text() == "正在等待灵伴回复…":
+            self.status_label.setText(self.agent_client.mode_label)
 
-    def closeEvent(self, event):
-        if self._agent_thread and self._agent_thread.isRunning():
-            self._agent_thread.requestInterruption()
-            self._agent_thread.wait(1000)
-        super().closeEvent(event)
+    def _worker_finished(self):
+        thread = self._agent_thread
+        self._agent_thread = None
+        thread.deleteLater()
+        self._request_finished()
+        if self._quit_after_reply:
+            QApplication.quit()
+
+    def quit_when_ready(self):
+        if self._agent_thread is None:
+            QApplication.quit()
+            return
+        self._quit_after_reply = True
+        self.status_label.setText("正在退出，等待当前请求结束…")
+        self.pet_window.open_chat()
+
+    def wait_for_worker(self):
+        # Also protect shutdown initiated externally (e.g. QApplication.quit).
+        if self._agent_thread is not None:
+            self._agent_thread.wait()
 
 
 # ==========================================
@@ -1707,7 +1792,7 @@ class PetWindow(MascotWidget):
             self.chat_window.preview.start_talking(1600)
 
         elif selected == exit_action:
-            QApplication.quit()
+            self.chat_window.quit_when_ready()
 
 
 # ==========================================
@@ -1724,6 +1809,7 @@ def main():
     app.setQuitOnLastWindowClosed(False)
 
     pet = PetWindow()
+    app.aboutToQuit.connect(pet.chat_window.wait_for_worker)
 
     screen = app.primaryScreen()
     if screen:
