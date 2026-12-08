@@ -68,10 +68,10 @@ class MascotGeometryTests(unittest.TestCase):
         ]
         radii = [math.hypot(x - 0.5, y - 0.5) for x, y in normalized]
 
-        # A circle has nearly constant center-to-edge radii. The mascot's
-        # original folded-paper silhouette must retain clear asymmetry/notches.
-        self.assertEqual(len(points), 14)
-        self.assertGreater(max(radii) - min(radii), 0.12)
+        # A circle has nearly constant center-to-edge radii. The paper wad
+        # must keep its uneven folds and clearly non-circular contour.
+        self.assertEqual(len(points), 21)
+        self.assertGreater(max(radii) - min(radii), 0.20)
 
     def test_every_mood_renders_without_an_empty_image(self):
         rect = QRectF(12, 12, 176, 176)
