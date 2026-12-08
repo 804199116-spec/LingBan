@@ -13,7 +13,6 @@ from PySide6.QtGui import (
     QRadialGradient,
     QPainterPath,
     QFont,
-    QPolygonF,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -356,49 +355,35 @@ class MascotWidget(QWidget):
             "eye_open_ratio": self.get_eye_open_ratio(),
         }
 
+    @staticmethod
+    def fit_mascot_rect(bounds: QRectF, scale: float = 0.94) -> QRectF:
+        """Fit the mascot into a centered square viewport without stretching it."""
+        width = max(0.0, bounds.width())
+        height = max(0.0, bounds.height())
+        factor = max(0.0, min(1.0, float(scale)))
+        side = min(width, height) * factor
+        center = bounds.center()
+        return QRectF(center.x() - side / 2, center.y() - side / 2, side, side)
+
     def get_paper_points(self, rect: QRectF):
+        """Return one shared, softly irregular paper-ball silhouette for every mood."""
         x = rect.x()
         y = rect.y()
         w = rect.width()
         h = rect.height()
 
-        if self.emotion == "calm":
-            points = [
-                (0.22, 0.12), (0.42, 0.06), (0.68, 0.12), (0.84, 0.24),
-                (0.80, 0.38), (0.92, 0.52), (0.84, 0.72), (0.68, 0.88),
-                (0.48, 0.84), (0.28, 0.92), (0.12, 0.78), (0.15, 0.56),
-                (0.07, 0.38), (0.14, 0.22),
-            ]
-        elif self.emotion == "excited":
-            points = [
-                (0.18, 0.06), (0.40, 0.02), (0.56, 0.12), (0.72, 0.04),
-                (0.92, 0.18), (0.84, 0.36), (0.97, 0.54), (0.82, 0.66),
-                (0.88, 0.86), (0.64, 0.82), (0.48, 0.95), (0.30, 0.86),
-                (0.12, 0.92), (0.16, 0.68), (0.04, 0.52), (0.14, 0.32),
-                (0.06, 0.18),
-            ]
-        elif self.emotion == "happy":
-            points = [
-                (0.20, 0.10), (0.40, 0.05), (0.66, 0.10), (0.86, 0.24),
-                (0.80, 0.42), (0.92, 0.58), (0.82, 0.78), (0.64, 0.90),
-                (0.42, 0.86), (0.24, 0.92), (0.08, 0.78), (0.14, 0.56),
-                (0.04, 0.36), (0.12, 0.20),
-            ]
-        else:
-            points = [
-                (0.18, 0.09), (0.43, 0.04), (0.68, 0.09), (0.86, 0.19),
-                (0.84, 0.38), (0.95, 0.53), (0.86, 0.73), (0.70, 0.88),
-                (0.47, 0.93), (0.25, 0.89), (0.09, 0.75), (0.14, 0.56),
-                (0.07, 0.37), (0.14, 0.20),
-            ]
-
-        poly = []
-        for px, py in points:
-            poly.append(QPointF(x + px * w, y + py * h))
-        return poly
+        # A rounded, slightly asymmetrical crumpled-paper silhouette. Mood changes
+        # affect only the face and animation, never the body's base proportions.
+        points = [
+            (0.47, 0.045), (0.66, 0.055), (0.82, 0.14), (0.91, 0.29),
+            (0.95, 0.47), (0.92, 0.63), (0.83, 0.78), (0.68, 0.90),
+            (0.50, 0.955), (0.32, 0.93), (0.17, 0.84), (0.075, 0.70),
+            (0.045, 0.52), (0.08, 0.34), (0.19, 0.19), (0.34, 0.09),
+        ]
+        return [QPointF(x + px * w, y + py * h) for px, py in points]
 
     def get_paper_path(self, rect: QRectF):
-        """Round the paper outline while keeping each fold landmark."""
+        """Build a continuous rounded outline while retaining gentle fold landmarks."""
         points = self.get_paper_points(rect)
         path = QPainterPath()
 
@@ -422,91 +407,123 @@ class MascotWidget(QWidget):
 
         cx = rect.center().x()
         cy = rect.center().y()
+        unit = min(rect.width(), rect.height())
 
-        left_eye = QPointF(cx - rect.width() * 0.13, cy - rect.height() * 0.05)
-        right_eye = QPointF(cx + rect.width() * 0.13, cy - rect.height() * 0.05)
+        eye_y = cy - unit * 0.045
+        eye_offset = unit * 0.14
+        left_eye = QPointF(cx - eye_offset, eye_y)
+        right_eye = QPointF(cx + eye_offset, eye_y)
 
-        # 腮红
+        # Soft blush, kept clear of the eyes and mouth.
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 173, 188, 130))
-        painter.drawEllipse(QRectF(cx - rect.width() * 0.26, cy + rect.height() * 0.02, rect.width() * 0.10, rect.height() * 0.05))
-        painter.drawEllipse(QRectF(cx + rect.width() * 0.16, cy + rect.height() * 0.02, rect.width() * 0.10, rect.height() * 0.05))
+        painter.setBrush(QColor(255, 173, 188, 118))
+        blush_w = unit * 0.105
+        blush_h = unit * 0.045
+        painter.drawEllipse(QRectF(cx - unit * 0.275, cy + unit * 0.025, blush_w, blush_h))
+        painter.drawEllipse(QRectF(cx + unit * 0.170, cy + unit * 0.025, blush_w, blush_h))
 
+        line_width = max(1.6, unit * 0.019)
+        face_pen = QPen(
+            QColor("#403453"),
+            line_width,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+        )
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#403453"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setPen(face_pen)
 
-        # 眉毛
+        # Raised, gently curved brows make the excited expression look delighted,
+        # rather than angry or startled.
         if self.emotion == "excited":
-            painter.drawLine(
-                QPointF(left_eye.x() - 8, left_eye.y() - 12),
-                QPointF(left_eye.x() + 4, left_eye.y() - 16)
-            )
-            painter.drawLine(
-                QPointF(right_eye.x() - 4, right_eye.y() - 16),
-                QPointF(right_eye.x() + 8, right_eye.y() - 12)
-            )
+            for eye in (left_eye, right_eye):
+                brow = QPainterPath()
+                brow.moveTo(eye.x() - unit * 0.065, eye.y() - unit * 0.105)
+                brow.quadTo(
+                    eye.x(),
+                    eye.y() - unit * 0.155,
+                    eye.x() + unit * 0.065,
+                    eye.y() - unit * 0.105,
+                )
+                painter.drawPath(brow)
         elif self.emotion == "calm":
             painter.drawLine(
-                QPointF(left_eye.x() - 8, left_eye.y() - 10),
-                QPointF(left_eye.x() + 2, left_eye.y() - 8)
+                QPointF(left_eye.x() - unit * 0.065, left_eye.y() - unit * 0.085),
+                QPointF(left_eye.x() + unit * 0.025, left_eye.y() - unit * 0.070),
             )
             painter.drawLine(
-                QPointF(right_eye.x() - 2, right_eye.y() - 8),
-                QPointF(right_eye.x() + 8, right_eye.y() - 10)
+                QPointF(right_eye.x() - unit * 0.025, right_eye.y() - unit * 0.070),
+                QPointF(right_eye.x() + unit * 0.065, right_eye.y() - unit * 0.085),
             )
 
-        # 眼睛
+        # Eyes: relaxed closed arcs for happy, bright open eyes for excited,
+        # and small vertical ovals for the other moods.
         if self.emotion == "happy":
-            path1 = QPainterPath()
-            path1.moveTo(left_eye.x() - 10, left_eye.y())
-            path1.quadTo(left_eye.x(), left_eye.y() + 8, left_eye.x() + 10, left_eye.y())
-
-            path2 = QPainterPath()
-            path2.moveTo(right_eye.x() - 10, right_eye.y())
-            path2.quadTo(right_eye.x(), right_eye.y() + 8, right_eye.x() + 10, right_eye.y())
-
-            painter.drawPath(path1)
-            painter.drawPath(path2)
-
+            for eye in (left_eye, right_eye):
+                closed_eye = QPainterPath()
+                closed_eye.moveTo(eye.x() - unit * 0.075, eye.y())
+                closed_eye.quadTo(eye.x(), eye.y() + unit * 0.070, eye.x() + unit * 0.075, eye.y())
+                painter.drawPath(closed_eye)
         elif eye_open < 0.25:
-            painter.drawLine(QPointF(left_eye.x() - 8, left_eye.y()), QPointF(left_eye.x() + 8, left_eye.y()))
-            painter.drawLine(QPointF(right_eye.x() - 8, right_eye.y()), QPointF(right_eye.x() + 8, right_eye.y()))
+            painter.drawLine(
+                QPointF(left_eye.x() - unit * 0.060, left_eye.y()),
+                QPointF(left_eye.x() + unit * 0.060, left_eye.y()),
+            )
+            painter.drawLine(
+                QPointF(right_eye.x() - unit * 0.060, right_eye.y()),
+                QPointF(right_eye.x() + unit * 0.060, right_eye.y()),
+            )
         else:
-            eye_h = max(3.5, 13 * eye_open)
+            eye_w = unit * (0.105 if self.emotion == "excited" else 0.095)
+            eye_h = max(3.5, unit * (0.125 if self.emotion == "excited" else 0.105) * eye_open)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor("#403453"))
-            painter.drawEllipse(QRectF(left_eye.x() - 6, left_eye.y() - eye_h / 2, 12, eye_h))
-            painter.drawEllipse(QRectF(right_eye.x() - 6, right_eye.y() - eye_h / 2, 12, eye_h))
+            painter.drawEllipse(QRectF(left_eye.x() - eye_w / 2, left_eye.y() - eye_h / 2, eye_w, eye_h))
+            painter.drawEllipse(QRectF(right_eye.x() - eye_w / 2, right_eye.y() - eye_h / 2, eye_w, eye_h))
 
-            # 高光
-            painter.setBrush(QColor(255, 255, 255, 210))
-            painter.drawEllipse(QRectF(left_eye.x() - 2, left_eye.y() - eye_h / 2 + 2, 3, 3))
-            painter.drawEllipse(QRectF(right_eye.x() - 2, right_eye.y() - eye_h / 2 + 2, 3, 3))
+            highlight = max(2.0, unit * 0.025)
+            painter.setBrush(QColor(255, 255, 255, 220))
+            painter.drawEllipse(QRectF(left_eye.x() - eye_w * 0.20, left_eye.y() - eye_h * 0.31, highlight, highlight))
+            painter.drawEllipse(QRectF(right_eye.x() - eye_w * 0.20, right_eye.y() - eye_h * 0.31, highlight, highlight))
 
-        # 嘴巴
+        # A small, low-set mouth keeps the face balanced and friendly.
+        mouth_y = cy + unit * 0.135
+        painter.setPen(QPen(QColor("#4E3C6B"), max(1.8, unit * 0.020), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#4E3C6B"), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
 
-        mouth_y = cy + rect.height() * 0.12
         if self.action == "talking":
-            painter.drawEllipse(QRectF(cx - 10, mouth_y - 4, 20, 10 + mouth_open * 18))
+            mouth_w = unit * 0.14
+            mouth_h = unit * (0.075 + mouth_open * 0.055)
+            painter.drawEllipse(QRectF(cx - mouth_w / 2, mouth_y - mouth_h / 2, mouth_w, mouth_h))
         elif self.emotion == "happy":
-            path = QPainterPath()
-            path.moveTo(cx - 12, mouth_y)
-            path.quadTo(cx, mouth_y + 12, cx + 12, mouth_y)
-            painter.drawPath(path)
+            smile = QPainterPath()
+            smile.moveTo(cx - unit * 0.105, mouth_y)
+            smile.quadTo(cx, mouth_y + unit * 0.105, cx + unit * 0.105, mouth_y)
+            painter.drawPath(smile)
         elif self.emotion == "excited":
-            painter.drawEllipse(QRectF(cx - 9, mouth_y - 2, 18, 14))
+            open_smile = QPainterPath()
+            open_smile.moveTo(cx - unit * 0.075, mouth_y - unit * 0.008)
+            open_smile.quadTo(cx, mouth_y + unit * 0.115, cx + unit * 0.075, mouth_y - unit * 0.008)
+            open_smile.quadTo(cx, mouth_y + unit * 0.045, cx - unit * 0.075, mouth_y - unit * 0.008)
+            open_smile.closeSubpath()
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#60456F"))
+            painter.drawPath(open_smile)
+            tongue = QPainterPath()
+            tongue.moveTo(cx - unit * 0.030, mouth_y + unit * 0.070)
+            tongue.quadTo(cx, mouth_y + unit * 0.095, cx + unit * 0.030, mouth_y + unit * 0.070)
+            painter.setPen(QPen(QColor("#F0A0B4"), max(1.0, unit * 0.012), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(tongue)
         elif self.emotion == "calm":
-            path = QPainterPath()
-            path.moveTo(cx - 10, mouth_y)
-            path.quadTo(cx, mouth_y + 7, cx + 10, mouth_y)
-            painter.drawPath(path)
+            smile = QPainterPath()
+            smile.moveTo(cx - unit * 0.085, mouth_y)
+            smile.quadTo(cx, mouth_y + unit * 0.055, cx + unit * 0.085, mouth_y)
+            painter.drawPath(smile)
         else:
-            path = QPainterPath()
-            path.moveTo(cx - 9, mouth_y)
-            path.quadTo(cx, mouth_y + 5, cx + 9, mouth_y)
-            painter.drawPath(path)
+            smile = QPainterPath()
+            smile.moveTo(cx - unit * 0.075, mouth_y)
+            smile.quadTo(cx, mouth_y + unit * 0.040, cx + unit * 0.075, mouth_y)
+            painter.drawPath(smile)
 
     def draw_mascot(self, painter: QPainter, rect: QRectF):
         metrics = self.get_anim_metrics()
@@ -527,7 +544,8 @@ class MascotWidget(QWidget):
         painter.save()
         painter.translate(cx + metrics["shake_x"], cy + metrics["float_y"])
         painter.rotate(metrics["sway_deg"])
-        painter.scale(metrics["scale_x"], metrics["scale_y"])
+        uniform_scale = (metrics["scale_x"] + metrics["scale_y"]) * 0.5
+        painter.scale(uniform_scale, uniform_scale)
         painter.translate(-cx, -cy)
 
         path = self.get_paper_path(rect)
@@ -543,25 +561,33 @@ class MascotWidget(QWidget):
         painter.setPen(QPen(QColor("#5B4D72"), 2.3))
         painter.drawPath(path)
 
-        # 翻折边：左上
-        flap1 = QPolygonF([
-            QPointF(rect.x() + rect.width() * 0.18, rect.y() + rect.height() * 0.18),
-            QPointF(rect.x() + rect.width() * 0.31, rect.y() + rect.height() * 0.14),
-            QPointF(rect.x() + rect.width() * 0.26, rect.y() + rect.height() * 0.28),
-        ])
+        # 翻折边：左上，使用曲线而不是尖锐三角形。
+        flap1 = QPainterPath()
+        flap1.moveTo(rect.x() + rect.width() * 0.17, rect.y() + rect.height() * 0.18)
+        flap1.quadTo(rect.x() + rect.width() * 0.24, rect.y() + rect.height() * 0.12,
+                      rect.x() + rect.width() * 0.34, rect.y() + rect.height() * 0.16)
+        flap1.quadTo(rect.x() + rect.width() * 0.29, rect.y() + rect.height() * 0.23,
+                      rect.x() + rect.width() * 0.27, rect.y() + rect.height() * 0.31)
+        flap1.quadTo(rect.x() + rect.width() * 0.22, rect.y() + rect.height() * 0.25,
+                      rect.x() + rect.width() * 0.17, rect.y() + rect.height() * 0.18)
+        flap1.closeSubpath()
         painter.setBrush(QColor("#EEE4FF"))
         painter.setPen(QPen(QColor("#B7A7DF"), 1.2))
-        painter.drawPolygon(flap1)
+        painter.drawPath(flap1)
 
-        # 翻折边：右下
-        flap2 = QPolygonF([
-            QPointF(rect.x() + rect.width() * 0.70, rect.y() + rect.height() * 0.72),
-            QPointF(rect.x() + rect.width() * 0.84, rect.y() + rect.height() * 0.66),
-            QPointF(rect.x() + rect.width() * 0.78, rect.y() + rect.height() * 0.82),
-        ])
+        # 翻折边：右下。
+        flap2 = QPainterPath()
+        flap2.moveTo(rect.x() + rect.width() * 0.70, rect.y() + rect.height() * 0.72)
+        flap2.quadTo(rect.x() + rect.width() * 0.78, rect.y() + rect.height() * 0.65,
+                      rect.x() + rect.width() * 0.86, rect.y() + rect.height() * 0.67)
+        flap2.quadTo(rect.x() + rect.width() * 0.82, rect.y() + rect.height() * 0.76,
+                      rect.x() + rect.width() * 0.78, rect.y() + rect.height() * 0.84)
+        flap2.quadTo(rect.x() + rect.width() * 0.73, rect.y() + rect.height() * 0.79,
+                      rect.x() + rect.width() * 0.70, rect.y() + rect.height() * 0.72)
+        flap2.closeSubpath()
         painter.setBrush(QColor("#E7DAFF"))
         painter.setPen(QPen(QColor("#B7A7DF"), 1.2))
-        painter.drawPolygon(flap2)
+        painter.drawPath(flap2)
 
         # 高光
         highlight = QRadialGradient(
@@ -609,8 +635,8 @@ class MascotWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         if self.mini:
-            # Keep the mini paper ball full and centered in the sidebar card.
-            rect = QRectF(12, 4, self.width() - 24, self.height() - 18)
+            bounds = QRectF(8, 3, max(0, self.width() - 16), max(0, self.height() - 6))
+            rect = self.fit_mascot_rect(bounds, scale=0.94)
             self.draw_mascot(painter, rect)
 
         painter.end()
@@ -1679,8 +1705,9 @@ class PetWindow(MascotWidget):
             "LingBan · 小纸团灵伴"
         )
 
-        # 绘制纸团
-        rect = QRectF(28, 25, 134, 118)
+        # 绘制纸团：与聊天窗口预览共用方形绘制区域，避免横向拉伸。
+        bounds = QRectF(24, 25, max(0, self.width() - 48), 122)
+        rect = self.fit_mascot_rect(bounds, scale=0.94)
         self.draw_mascot(painter, rect)
 
         # 底部提示
