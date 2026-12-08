@@ -372,32 +372,45 @@ class MascotWidget(QWidget):
         w = rect.width()
         h = rect.height()
 
-        # A rounded, slightly asymmetrical crumpled-paper silhouette. Mood changes
-        # affect only the face and animation, never the body's base proportions.
+        # Restore the original hand-shaped paper-ball silhouette from the
+        # pre-rounding design. A single fixed outline keeps the mascot recognizable
+        # across moods; expression and animation remain independent of its shape.
         points = [
-            (0.47, 0.045), (0.66, 0.055), (0.82, 0.14), (0.91, 0.29),
-            (0.95, 0.47), (0.92, 0.63), (0.83, 0.78), (0.68, 0.90),
-            (0.50, 0.955), (0.32, 0.93), (0.17, 0.84), (0.075, 0.70),
-            (0.045, 0.52), (0.08, 0.34), (0.19, 0.19), (0.34, 0.09),
+            (0.18, 0.09), (0.43, 0.04), (0.68, 0.09), (0.86, 0.19),
+            (0.84, 0.38), (0.95, 0.53), (0.86, 0.73), (0.70, 0.88),
+            (0.47, 0.93), (0.25, 0.89), (0.09, 0.75), (0.14, 0.56),
+            (0.07, 0.37), (0.14, 0.20),
         ]
         return [QPointF(x + px * w, y + py * h) for px, py in points]
 
     def get_paper_path(self, rect: QRectF):
-        """Build a continuous rounded outline while retaining gentle fold landmarks."""
+        """Smoothly connect the original fold landmarks without erasing them."""
         points = self.get_paper_points(rect)
         path = QPainterPath()
+        if not points:
+            return path
 
-        def midpoint(first, second):
-            return QPointF(
-                (first.x() + second.x()) * 0.5,
-                (first.y() + second.y()) * 0.5,
+        # A closed Catmull-Rom style spline passes through every paper landmark.
+        # This keeps the side notches and folded corners visible while avoiding
+        # the nearly circular B-spline produced by the previous midpoint path.
+        count = len(points)
+        path.moveTo(points[0])
+        for index in range(count):
+            previous = points[(index - 1) % count]
+            start = points[index]
+            end = points[(index + 1) % count]
+            following = points[(index + 2) % count]
+
+            control1 = QPointF(
+                start.x() + (end.x() - previous.x()) / 6.0,
+                start.y() + (end.y() - previous.y()) / 6.0,
             )
+            control2 = QPointF(
+                end.x() - (following.x() - start.x()) / 6.0,
+                end.y() - (following.y() - start.y()) / 6.0,
+            )
+            path.cubicTo(control1, control2, end)
 
-        start = midpoint(points[-1], points[0])
-        path.moveTo(start)
-        for index, point in enumerate(points):
-            next_point = points[(index + 1) % len(points)]
-            path.quadTo(point, midpoint(point, next_point))
         path.closeSubpath()
         return path
 
