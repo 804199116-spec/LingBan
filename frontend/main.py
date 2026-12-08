@@ -375,41 +375,60 @@ class MascotWidget(QWidget):
         # Restore the original hand-shaped paper-ball silhouette from the
         # pre-rounding design. A single fixed outline keeps the mascot recognizable
         # across moods; expression and animation remain independent of its shape.
+        # A more hand-crumpled outline based on the original paper-ball sketch:
+        # uneven top folds, a soft right-side bulge, and overlapping lower edges.
         points = [
-            (0.18, 0.09), (0.43, 0.04), (0.68, 0.09), (0.86, 0.19),
-            (0.84, 0.38), (0.95, 0.53), (0.86, 0.73), (0.70, 0.88),
-            (0.47, 0.93), (0.25, 0.89), (0.09, 0.75), (0.14, 0.56),
-            (0.07, 0.37), (0.14, 0.20),
+            (0.16, 0.23), (0.28, 0.18), (0.34, 0.08), (0.44, 0.15),
+            (0.59, 0.14), (0.73, 0.06), (0.84, 0.18), (0.81, 0.35),
+            (0.95, 0.51), (0.84, 0.66), (0.90, 0.80), (0.74, 0.84),
+            (0.61, 0.94), (0.48, 0.82), (0.39, 0.92), (0.25, 0.86),
+            (0.14, 0.91), (0.07, 0.76), (0.15, 0.60), (0.06, 0.47),
+            (0.13, 0.35),
         ]
         return [QPointF(x + px * w, y + py * h) for px, py in points]
 
     def get_paper_path(self, rect: QRectF):
-        """Smoothly connect the original fold landmarks without erasing them."""
+        """Keep the paper folds visible while gently rounding each corner."""
         points = self.get_paper_points(rect)
         path = QPainterPath()
-        if not points:
+        count = len(points)
+        if count < 3:
             return path
 
-        # A closed Catmull-Rom style spline passes through every paper landmark.
-        # This keeps the side notches and folded corners visible while avoiding
-        # the nearly circular B-spline produced by the previous midpoint path.
-        count = len(points)
-        path.moveTo(points[0])
-        for index in range(count):
+        # Round only the very tip of each landmark. Straight spans between
+        # corners preserve the crumpled-paper silhouette instead of smoothing
+        # the whole body into an oval.
+        radius = min(rect.width(), rect.height()) * 0.035
+        entries = []
+        exits = []
+        for index, point in enumerate(points):
             previous = points[(index - 1) % count]
-            start = points[index]
-            end = points[(index + 1) % count]
-            following = points[(index + 2) % count]
+            following = points[(index + 1) % count]
 
-            control1 = QPointF(
-                start.x() + (end.x() - previous.x()) / 6.0,
-                start.y() + (end.y() - previous.y()) / 6.0,
+            previous_length = math.hypot(
+                previous.x() - point.x(), previous.y() - point.y()
             )
-            control2 = QPointF(
-                end.x() - (following.x() - start.x()) / 6.0,
-                end.y() - (following.y() - start.y()) / 6.0,
+            following_length = math.hypot(
+                following.x() - point.x(), following.y() - point.y()
             )
-            path.cubicTo(control1, control2, end)
+            previous_step = min(radius, previous_length * 0.22)
+            following_step = min(radius, following_length * 0.22)
+
+            previous_ratio = previous_step / previous_length if previous_length else 0.0
+            following_ratio = following_step / following_length if following_length else 0.0
+            entries.append(QPointF(
+                point.x() + (previous.x() - point.x()) * previous_ratio,
+                point.y() + (previous.y() - point.y()) * previous_ratio,
+            ))
+            exits.append(QPointF(
+                point.x() + (following.x() - point.x()) * following_ratio,
+                point.y() + (following.y() - point.y()) * following_ratio,
+            ))
+
+        path.moveTo(entries[0])
+        for index, point in enumerate(points):
+            path.quadTo(point, exits[index])
+            path.lineTo(entries[(index + 1) % count])
 
         path.closeSubpath()
         return path
@@ -573,6 +592,60 @@ class MascotWidget(QWidget):
         painter.setBrush(body_gradient)
         painter.setPen(QPen(QColor("#5B4D72"), 2.3))
         painter.drawPath(path)
+
+        # 下缘叠压纸层：裁剪在主体内部，补出原稿中纸团卷起的厚度。
+        painter.save()
+        painter.setClipPath(path)
+        fold_gradient = QLinearGradient(
+            QPointF(rect.x(), rect.y() + rect.height() * 0.66),
+            QPointF(rect.x(), rect.bottom()),
+        )
+        fold_gradient.setColorAt(0.0, QColor(229, 221, 246, 35))
+        fold_gradient.setColorAt(0.42, QColor(204, 190, 231, 115))
+        fold_gradient.setColorAt(1.0, QColor(178, 160, 213, 150))
+
+        lower_fold = QPainterPath()
+        lower_fold.moveTo(rect.x() + rect.width() * 0.07, rect.y() + rect.height() * 0.69)
+        lower_fold.cubicTo(
+            rect.x() + rect.width() * 0.20, rect.y() + rect.height() * 0.73,
+            rect.x() + rect.width() * 0.27, rect.y() + rect.height() * 0.91,
+            rect.x() + rect.width() * 0.42, rect.y() + rect.height() * 0.86,
+        )
+        lower_fold.quadTo(
+            rect.x() + rect.width() * 0.49, rect.y() + rect.height() * 0.79,
+            rect.x() + rect.width() * 0.57, rect.y() + rect.height() * 0.85,
+        )
+        lower_fold.cubicTo(
+            rect.x() + rect.width() * 0.70, rect.y() + rect.height() * 0.94,
+            rect.x() + rect.width() * 0.82, rect.y() + rect.height() * 0.76,
+            rect.x() + rect.width() * 0.94, rect.y() + rect.height() * 0.66,
+        )
+        lower_fold.lineTo(rect.x() + rect.width() * 0.98, rect.bottom() + rect.height() * 0.03)
+        lower_fold.lineTo(rect.x() + rect.width() * 0.02, rect.bottom() + rect.height() * 0.03)
+        lower_fold.closeSubpath()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fold_gradient)
+        painter.drawPath(lower_fold)
+
+        # 两道叠纸折痕：明暗错开，避免看起来像一张平面贴纸。
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(255, 255, 255, 175), 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        left_fold_highlight = QPainterPath()
+        left_fold_highlight.moveTo(rect.x() + rect.width() * 0.12, rect.y() + rect.height() * 0.72)
+        left_fold_highlight.quadTo(
+            rect.x() + rect.width() * 0.27, rect.y() + rect.height() * 0.79,
+            rect.x() + rect.width() * 0.41, rect.y() + rect.height() * 0.87,
+        )
+        painter.drawPath(left_fold_highlight)
+
+        right_fold_highlight = QPainterPath()
+        right_fold_highlight.moveTo(rect.x() + rect.width() * 0.58, rect.y() + rect.height() * 0.86)
+        right_fold_highlight.quadTo(
+            rect.x() + rect.width() * 0.75, rect.y() + rect.height() * 0.91,
+            rect.x() + rect.width() * 0.89, rect.y() + rect.height() * 0.71,
+        )
+        painter.drawPath(right_fold_highlight)
+        painter.restore()
 
         # 翻折边：左上，使用曲线而不是尖锐三角形。
         flap1 = QPainterPath()
