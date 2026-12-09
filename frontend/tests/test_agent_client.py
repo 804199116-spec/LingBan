@@ -148,6 +148,32 @@ class AgentClientTests(unittest.TestCase):
             reply = client.send_message("hello")
         self.assertEqual(reply.text, "收到")
 
+    def test_agentarts_query_payload_and_runtime_headers(self):
+        client = AgentClient(
+            "https://agentarts.example.invalid/runtimes/agent-arts-test/invocations",
+            api_key="test-key",
+            user_id="lingban-member-b-test",
+            session_id="session-test-001",
+            request_template={"query": "{message}"},
+            response_path="reply",
+        )
+        opener = FakeOpener(
+            FakeResponse(b'{"reply":"收到"}', "application/json")
+        )
+        with patch("agent_client.build_opener", return_value=opener):
+            reply = client.send_message("查询A12会议室在9:00到10:00的状态")
+
+        self.assertEqual(reply.text, "收到")
+        headers = {key.lower(): value for key, value in opener.request.header_items()}
+        self.assertEqual(headers["authorization"], "Bearer test-key")
+        self.assertEqual(headers["content-type"], "application/json")
+        self.assertEqual(headers["x-hw-agentarts-session-id"], "session-test-001")
+        self.assertEqual(headers["x-hw-agentarts-user-id"], "lingban-member-b-test")
+        self.assertEqual(
+            json.loads(opener.request.data.decode("utf-8")),
+            {"query": "查询A12会议室在9:00到10:00的状态"},
+        )
+
     def test_error_logs_and_messages_do_not_include_response_or_secret(self):
         secret = "secret-token"
         error = HTTPError(
