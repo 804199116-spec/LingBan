@@ -19,10 +19,10 @@ AgentArts 的实际 endpoint、请求 JSON schema 或响应字段说明。桌面
 
 桌面端在响应 Content-Type: text/event-stream 时解析每个 data: JSON 帧：
 
-- message：当 role 为 assistant 时，将 content 作为增量文本追加到同一聊天气泡。
+- message：单智能体模式读取顶层 content；工作流/多智能体模式读取 data.text；data.text 为 null（例如结束节点）时忽略该事件。
 - plugin_start：将 content 显示在聊天窗口状态栏，不新增聊天气泡。
 - plugin_end：状态栏显示工具执行完成，等待最终回复。
-- summary_response：保存 content 作为最终完整回复，用于替换增量气泡。
-- end：确认流式响应正常结束；只有收到该事件后才向界面交付最终回复。
+- summary_response：保存顶层 content 作为最终完整回复；工作流模式还支持 workflow_finished.data.outputs.responseContent。
+- end：确认流式响应正常结束；兼容旧版 done 事件。只有收到结束事件后才向界面交付最终回复。
 
 SSE 不需要配置 AGENTARTS_RESPONSE_PATH。此事件样例不包含完整任务快照，因此不会更新任务面板；任务面板仍需单独接收符合 docs/api_contract.md 的完整 get_tasks(status=all) 数据。
