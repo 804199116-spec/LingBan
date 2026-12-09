@@ -10,6 +10,19 @@ AgentArts 的实际 endpoint、请求 JSON schema 或响应字段说明。桌面
 2. Agent ID 的传递位置（请求体字段、路径或请求头）。
 3. 请求 JSON schema，以及用户 ID 是否需要传递。
 4. 鉴权方式和请求头名称（密钥只通过环境变量注入）。
-5. 成功、错误和流式响应格式；若返回 JSON，请提供回复文本字段路径。
+5. 成功、错误和流式响应格式；若返回 JSON，请提供回复文本字段路径。SSE 事件格式已收到并按 data: JSON 帧实现：message、plugin_start、plugin_end、summary_response、end。
 
 配置模板见 [`frontend/.env.example`](../frontend/.env.example)。
+
+
+### 已确认的 SSE 聊天事件
+
+桌面端在响应 Content-Type: text/event-stream 时解析每个 data: JSON 帧：
+
+- message：当 role 为 assistant 时，将 content 作为增量文本追加到同一聊天气泡。
+- plugin_start：将 content 显示在聊天窗口状态栏，不新增聊天气泡。
+- plugin_end：状态栏显示工具执行完成，等待最终回复。
+- summary_response：保存 content 作为最终完整回复，用于替换增量气泡。
+- end：确认流式响应正常结束；只有收到该事件后才向界面交付最终回复。
+
+SSE 不需要配置 AGENTARTS_RESPONSE_PATH。此事件样例不包含完整任务快照，因此不会更新任务面板；任务面板仍需单独接收符合 docs/api_contract.md 的完整 get_tasks(status=all) 数据。

@@ -17,6 +17,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 
 logger = logging.getLogger(__name__)
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 class AgentClientError(RuntimeError):
@@ -77,6 +78,14 @@ class AgentReply:
     snapshot_warning: str = ""
 
 
+@dataclass(frozen=True)
+class AgentProgress:
+    """A non-chat event used to update the UI status while a tool is running."""
+
+    event: str
+    content: str = ""
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None  # Credentials are scoped to the configured endpoint.
@@ -125,11 +134,12 @@ def complete_snapshot(data, user_id):
 
 
 class AgentClient:
-    """Blocking single-response adapter, called by the UI worker.
+    """Blocking HTTP adapter for the AgentArts SSE stream and legacy responses.
 
-    iter_reply emits text fragments followed by one complete AgentReply. The
-    default transport emits only the final reply until A supplies a stream contract.
+    SSE message events are yielded as text fragments, plugin events as progress
+    notifications, and summary_response is returned only after the end event.
     """
+
     def __init__(
         self, endpoint: str | None, *, agent_id=None, api_key=None, user_id=None,
         timeout=30.0, request_template=None, response_path=None, snapshot_path=None,
@@ -198,11 +208,7 @@ class AgentClient:
                 raise AgentConfigurationError("请求模板的占位符格式有误") from exc
         return value
 
-    def iter_reply(self, message, *, user_id=None) -> Iterator[str | AgentReply]:
-        """An event decoder can yield text fragments before its final reply here."""
-        yield self.send_message(message, user_id=user_id)
-
-    def send_message(self, message, *, user_id=None):
+    def _build_request(self, message, user_id=None):
         if not self.configured:
             raise AgentConfigurationError("缺少 AgentArts 地址或请求模板")
         try:
@@ -213,29 +219,48 @@ class AgentClient:
                 raise ValueError()
         except ValueError as exc:
             raise AgentConfigurationError("请提供 HTTPS 服务地址或本机 HTTP 测试地址") from exc
+
         used_fields = set()
         payload = self._render(self.request_template, message, user_id, used_fields)
         if "message" not in used_fields:
             raise AgentConfigurationError("请求模板缺少 {message}，无法发送用户输入")
-        headers = {"Content-Type": "application/json", "Accept": "application/json, text/plain"}
+
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream, application/json, text/plain",
+        }
         if self.api_key:
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", self.auth_header):
                 raise AgentConfigurationError("鉴权头名称格式无效")
             headers[self.auth_header] = " ".join(s for s in (self.auth_scheme, self.api_key) if s)
+
+        request = Request(
+            self.endpoint,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers=headers,
+        )
+        handlers = [_NoRedirect()]
+        if url.hostname in ("127.0.0.1", "localhost", "::1"):
+            handlers.append(ProxyHandler({}))
+        return request, handlers
+
+    def iter_reply(self, message, *, user_id=None) -> Iterator[str | AgentProgress | AgentReply]:
+        """Yield message deltas and tool progress, then one final AgentReply."""
+        request, handlers = self._build_request(message, user_id)
         try:
-            req = Request(self.endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                          method="POST", headers=headers)
-            handlers = [_NoRedirect()]
-            if url.hostname in ("127.0.0.1", "localhost", "::1"):
-                handlers.append(ProxyHandler({}))
-            with build_opener(*handlers).open(req, timeout=self.timeout) as response:
+            with build_opener(*handlers).open(request, timeout=self.timeout) as response:
                 mime = response.headers.get_content_type()
+                if mime == "text/event-stream":
+                    yield from self._iter_sse_reply(response)
+                    return
                 if mime not in ("application/json", "text/plain") and not mime.endswith("+json"):
                     raise AgentNetworkError("服务返回了不支持的内容类型，请核对部署协议")
-                raw = response.read(2 * 1024 * 1024 + 1)
-                if len(raw) > 2 * 1024 * 1024:
+                raw = response.read(_MAX_RESPONSE_BYTES + 1)
+                if len(raw) > _MAX_RESPONSE_BYTES:
                     raise AgentNetworkError("AgentArts 响应超过桌面端的 2 MiB 上限")
                 body = raw.decode("utf-8")
+                yield self._normalize_response(body, user_id=user_id, plain=mime == "text/plain")
         except HTTPError as exc:
             error_type: type[AgentNetworkError]
             if exc.code == 401:
@@ -272,7 +297,134 @@ class AgentClient:
             raise AgentNetworkError("AgentArts 地址、请求头或响应编码格式有误") from None
         except OSError:
             raise AgentNetworkError("AgentArts 网络连接中断，请稍后检查任务状态") from None
-        return self._normalize_response(body, user_id=user_id, plain=mime == "text/plain")
+
+    def send_message(self, message, *, user_id=None):
+        """Synchronous compatibility wrapper; for SSE it returns summary_response."""
+        final_reply = None
+        for event in self.iter_reply(message, user_id=user_id):
+            if isinstance(event, AgentReply):
+                final_reply = event
+        if final_reply is None:
+            raise AgentNetworkError("AgentArts 响应结束，缺少最终回复")
+        return final_reply
+
+    def _iter_sse_reply(self, response):
+        """Decode SSE frames whose JSON data contains an AgentArts event name."""
+        total_bytes = 0
+        data_lines = []
+        fallback_event = None
+        summary_reply = None
+        ended = False
+
+        def dispatch(frame_data, event_name):
+            nonlocal summary_reply, ended
+            try:
+                payload = json.loads(frame_data)
+            except ValueError:
+                raise AgentNetworkError("AgentArts 流式事件不是有效 JSON") from None
+            if not isinstance(payload, dict):
+                raise AgentNetworkError("AgentArts 流式事件格式无效")
+
+            event = payload.get("event") or event_name
+            if not isinstance(event, str):
+                return None
+
+            if event == "message":
+                role = payload.get("role")
+                if role not in (None, "assistant"):
+                    return None
+                content = payload.get("content")
+                if not isinstance(content, str):
+                    raise AgentNetworkError("AgentArts message 事件缺少文本内容")
+                return ("delta", content)
+
+            if event in ("plugin_start", "plugin_end"):
+                content = payload.get("content", "")
+                if not isinstance(content, str):
+                    content = ""
+                return ("progress", AgentProgress(event, content))
+
+            if event == "summary_response":
+                content = payload.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    raise AgentNetworkError("AgentArts summary_response 缺少最终回复文本")
+                summary_reply = AgentReply(content.strip(), payload)
+                return None
+
+            if event == "end":
+                ended = True
+                return None
+
+            if event in ("error", "chat.error"):
+                detail = payload.get("message") or payload.get("error") or payload.get("content")
+                if isinstance(detail, dict):
+                    detail = detail.get("message") or detail.get("detail")
+                safe_detail = _safe_error_summary(detail)
+                suffix = f"：{safe_detail}" if safe_detail else ""
+                raise AgentNetworkError(f"AgentArts 流式请求失败{suffix}")
+
+            # Ignore future event types that do not affect the chat transcript.
+            return None
+
+        while True:
+            raw_line = response.readline(_MAX_RESPONSE_BYTES + 1)
+            if not raw_line:
+                break
+            total_bytes += len(raw_line)
+            if total_bytes > _MAX_RESPONSE_BYTES:
+                raise AgentNetworkError("AgentArts 流式响应超过桌面端的 2 MiB 上限")
+            try:
+                line = raw_line.decode("utf-8")
+            except UnicodeDecodeError:
+                raise AgentNetworkError("AgentArts 流式响应不是有效 UTF-8 文本") from None
+
+            if line.endswith("\n"):
+                line = line[:-1]
+            if line.endswith("\r"):
+                line = line[:-1]
+            if not data_lines and total_bytes == len(raw_line):
+                line = line.lstrip("\ufeff")
+
+            if line == "":
+                if data_lines:
+                    result = dispatch("\n".join(data_lines), fallback_event)
+                    data_lines = []
+                    if result:
+                        kind, value = result
+                        if kind == "delta" and value:
+                            yield value
+                        elif kind == "progress":
+                            yield value
+                fallback_event = None
+                if ended:
+                    break
+                continue
+
+            if line.startswith(":"):
+                continue
+            field_name, separator, field_value = line.partition(":")
+            if separator and field_value.startswith(" "):
+                field_value = field_value[1:]
+            if field_name == "data":
+                data_lines.append(field_value)
+            elif field_name == "event":
+                fallback_event = field_value
+
+        # A final frame may be sent without the optional trailing blank line.
+        if data_lines and not ended:
+            result = dispatch("\n".join(data_lines), fallback_event)
+            if result:
+                kind, value = result
+                if kind == "delta" and value:
+                    yield value
+                elif kind == "progress":
+                    yield value
+
+        if not ended:
+            raise AgentNetworkError("AgentArts 流式响应提前结束，未收到 end 事件")
+        if summary_reply is None:
+            raise AgentNetworkError("AgentArts 流式响应已结束，但没有 summary_response 最终结果")
+        yield summary_reply
 
     def _normalize_response(self, text, *, user_id=None, plain=False):
         if plain and not self.response_path and text.strip():

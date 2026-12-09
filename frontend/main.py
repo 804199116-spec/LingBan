@@ -33,10 +33,10 @@ from PySide6.QtWidgets import (
 )
 try:
     from .task_panel import TaskPanel
-    from .agent_client import AgentClient, AgentClientError
+    from .agent_client import AgentClient, AgentClientError, AgentProgress, AgentReply
 except ImportError:  # 支持直接运行 python frontend/main.py
     from task_panel import TaskPanel
-    from agent_client import AgentClient, AgentClientError
+    from agent_client import AgentClient, AgentClientError, AgentProgress, AgentReply
 
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,7 @@ class AgentReplyThread(QThread):
     """Run the blocking AgentClient request away from the Qt GUI thread."""
 
     partial = Signal(str)
+    progress = Signal(str, str)
     succeeded = Signal(object)
     failed = Signal(str)
 
@@ -59,9 +60,13 @@ class AgentReplyThread(QThread):
             for event in self.client.iter_reply(self.message):
                 if isinstance(event, str):
                     self.partial.emit(event)
-                else:
+                elif isinstance(event, AgentProgress):
+                    self.progress.emit(event.event, event.content)
+                elif isinstance(event, AgentReply):
                     self.succeeded.emit(event)
                     return
+                else:
+                    raise AgentClientError("AgentArts 返回了无法识别的响应事件")
             raise AgentClientError("AgentArts 响应结束，缺少最终回复")
         except AgentClientError as exc:
             logger.warning("AgentArts request failed: %s", exc)
@@ -1669,6 +1674,7 @@ class ChatWindow(QDialog):
 
         self._agent_thread = AgentReplyThread(self.agent_client, text, self)
         self._agent_thread.partial.connect(self._handle_agent_delta)
+        self._agent_thread.progress.connect(self._handle_agent_progress)
         self._agent_thread.succeeded.connect(self._handle_agent_reply)
         self._agent_thread.failed.connect(self._handle_agent_error)
         self._agent_thread.finished.connect(self._worker_finished)
@@ -1689,12 +1695,19 @@ class ChatWindow(QDialog):
             self._stream_bubble.text_label.setText(self._stream_bubble.text)
             self.scroll_to_bottom()
 
+    def _handle_agent_progress(self, event, content):
+        if event == "plugin_start":
+            self.status_label.setText(content.strip()[:120] or "正在执行工具…")
+        elif event == "plugin_end":
+            self.status_label.setText("工具执行完成，正在整理回复…")
+
     def _handle_agent_reply(self, reply):
         self._show_reply(reply.text, "normal")
         if reply.tasks is not None:
             self.task_panel.apply_remote_tasks(reply.tasks)
         if reply.snapshot_warning:
             self.add_message("assistant", reply.snapshot_warning)
+        self.status_label.setText(self.agent_client.mode_label)
 
     def _handle_agent_error(self, message):
         self.add_message("assistant", f"请求失败：{message}")

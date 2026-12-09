@@ -31,7 +31,7 @@ python -m venv .venv
 5. 成功、错误、完整任务快照和流式响应样例。
 6. 回复文本字段路径，以及完整任务快照字段路径。
 
-不要将密钥写入代码、提交到 Git 或放入截图。桌面端当前使用单次 HTTP 响应适配；除非成员 A 提供并完成验证的流式协议，否则不能宣称线上流式已打通。
+不要将密钥写入代码、提交到 Git 或放入截图。桌面端同时支持普通 JSON/文本响应和 SSE（Content-Type: text/event-stream）。SSE 每个 data: 帧携带 JSON，按 event 字段处理：message 增量输出、plugin_start/plugin_end 工具进度、summary_response.content 最终回复，收到 end 后才正常结束。SSE 模式不依赖 AGENTARTS_RESPONSE_PATH；任务面板仍只接受完整的 get_tasks(status=all) 快照，不会把工具执行步骤当作任务清单。
 
 ## 自动化测试
 
@@ -45,12 +45,12 @@ Pop-Location
 Remove-Item Env:QT_QPA_PLATFORM
 ```
 
-当前测试文件共包含 22 个测试用例：
+当前测试文件共包含 26 个测试用例：
 
 | 测试文件 | 用例数 | 覆盖范围 |
 |---|---:|---|
-| `test_agent_client.py` | 7 | 配置、模板、响应解析、HTTP 错误和密钥脱敏 |
-| `test_agent_integration.py` | 5 | 本机模拟 AgentArts、聊天线程、快照更新、异常处理 |
+| `test_agent_client.py` | 10 | 配置、模板、JSON/SSE 响应、工具事件、HTTP 错误和密钥脱敏 |
+| `test_agent_integration.py` | 6 | 本机模拟 AgentArts、SSE 增量气泡、工具进度、快照更新和异常处理 |
 | `test_task_panel.py` | 5 | 演示任务增删改完、持久化和远程只读快照 |
 | `test_desktop_startup.py` | 1 | 独立进程启动、任务保存与重启恢复 |
 | `test_mascot_geometry.py` | 4 | 方形比例、情绪轮廓一致性、边界和四种表情绘制 |
@@ -67,7 +67,7 @@ Remove-Item Env:QT_QPA_PLATFORM
 
 ## 当前尚待完成
 
-- 成员 A 提供 AgentArts 的正式 endpoint、请求/响应契约和测试账号。
+- 成员 A 提供 AgentArts 的正式 endpoint、请求 JSON schema、鉴权配置和测试账号；SSE 事件格式已按其样例实现。
 - 与成员 C 的 MCP 服务进行真实端到端验证。
 - 在目标 Windows 设备上检查纸团实际效果并留存截图。
 - 本地与 GitHub Actions 全部测试通过后，更新验收记录。

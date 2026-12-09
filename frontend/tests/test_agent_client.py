@@ -11,6 +11,7 @@ from agent_client import (
     AgentClient,
     AgentConfigurationError,
     AgentNetworkError,
+    AgentProgress,
     AgentNotFoundError,
     AgentPermissionError,
     AgentRateLimitError,
@@ -22,6 +23,7 @@ from agent_client import (
 class FakeResponse:
     def __init__(self, body=b"ok", content_type="text/plain"):
         self.body = body
+        self._stream = io.BytesIO(body)
         self.headers = Message()
         self.headers["Content-Type"] = content_type
 
@@ -31,16 +33,23 @@ class FakeResponse:
     def __exit__(self, *_args):
         return None
 
-    def read(self, *_args):
-        return self.body
+    def read(self, size=-1):
+        return self._stream.read(size)
+
+    def readline(self, size=-1):
+        return self._stream.readline(size)
 
 
 class FakeOpener:
     def __init__(self, response=None, error=None):
         self.response = response
         self.error = error
+        self.request = None
+        self.timeout = None
 
-    def open(self, _request, timeout):
+    def open(self, request, timeout):
+        self.request = request
+        self.timeout = timeout
         if self.error:
             raise self.error
         return self.response
@@ -162,6 +171,83 @@ class AgentClientTests(unittest.TestCase):
         self.assertNotIn("session-secret", diagnostics)
         self.assertNotIn('"token"', diagnostics)
         self.assertIn("401", diagnostics)
+
+
+    def test_sse_stream_decodes_message_plugin_events_and_final_summary(self):
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            request_template={"message": "{message}"},
+        )
+        events = [
+            {"event": "message", "content": "你好，", "role": "assistant"},
+            {"event": "message", "content": "我是智能助手。", "role": "assistant"},
+            {"event": "plugin_start", "content": "正在查询天气..."},
+            {"event": "plugin_end", "content": ""},
+            {"event": "message", "content": "今天北京天气晴朗，温度25℃。", "role": "assistant"},
+            {"event": "summary_response", "content": "你好，我是智能助手。今天北京天气晴朗，温度25℃。", "role": "assistant"},
+            {"event": "end"},
+        ]
+        body = b"".join(
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
+            for event in events
+        )
+        opener = FakeOpener(FakeResponse(body, "text/event-stream; charset=utf-8"))
+
+        with patch("agent_client.build_opener", return_value=opener):
+            decoded = list(client.iter_reply("hello"))
+
+        self.assertEqual(decoded[0:2], ["你好，", "我是智能助手。"])
+        self.assertEqual(decoded[4], "今天北京天气晴朗，温度25℃。")
+        self.assertIsInstance(decoded[2], AgentProgress)
+        self.assertEqual((decoded[2].event, decoded[2].content), ("plugin_start", "正在查询天气..."))
+        self.assertEqual((decoded[3].event, decoded[3].content), ("plugin_end", ""))
+        self.assertIsInstance(decoded[-1], AgentReply)
+        self.assertEqual(decoded[-1].text, "你好，我是智能助手。今天北京天气晴朗，温度25℃。")
+        headers = {key.lower(): value for key, value in opener.request.header_items()}
+        self.assertIn("text/event-stream", headers["accept"])
+
+    def test_send_message_returns_sse_summary_for_synchronous_callers(self):
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            request_template={"message": "{message}"},
+        )
+        body = (
+            'data: {"event":"message","content":"分段","role":"assistant"}\n\n'
+            'data: {"event":"summary_response","content":"完整回复","role":"assistant"}\n\n'
+            'data: {"event":"end"}\n\n'
+        ).encode("utf-8")
+        with patch(
+            "agent_client.build_opener",
+            return_value=FakeOpener(FakeResponse(body, "text/event-stream")),
+        ):
+            reply = client.send_message("hello")
+        self.assertEqual(reply.text, "完整回复")
+
+    def test_sse_requires_end_and_surfaces_error_events_safely(self):
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            request_template={"message": "{message}"},
+        )
+        cases = [
+            (
+                b'data: {"event":"summary_response","content":"已完成"}\n\n',
+                "未收到 end",
+            ),
+            (
+                b'data: {"event":"error","message":"Authorization: Bearer secret-token"}\n\n',
+                "流式请求失败",
+            ),
+        ]
+        for body, expected in cases:
+            with self.subTest(expected=expected):
+                with patch(
+                    "agent_client.build_opener",
+                    return_value=FakeOpener(FakeResponse(body, "text/event-stream")),
+                ):
+                    with self.assertRaises(AgentNetworkError) as raised:
+                        list(client.iter_reply("hello"))
+                self.assertIn(expected, str(raised.exception))
+                self.assertNotIn("secret-token", str(raised.exception))
 
 
 if __name__ == "__main__":

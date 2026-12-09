@@ -25,11 +25,19 @@ class Endpoint(BaseHTTPRequestHandler):
         server.calls.append((self.path, request, dict(self.headers)))
         server.release.wait(3)
         self.send_response(server.status)
-        self.send_header("Content-Type", "application/json")
+        content_type = getattr(server, "content_type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.end_headers()
         try:
-            self.wfile.write(json.dumps(server.payload).encode())
-        except ConnectionError:
+            if content_type.split(";", 1)[0].strip() == "text/event-stream":
+                for chunk in server.stream_chunks:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    if server.chunk_delay:
+                        time.sleep(server.chunk_delay)
+            else:
+                self.wfile.write(json.dumps(server.payload).encode())
+        except (BrokenPipeError, ConnectionError):
             pass
 
 
@@ -44,6 +52,9 @@ class IntegrationTests(unittest.TestCase):
         self.server.release.set()
         self.server.status = 200
         self.server.payload = {"answer": "已收到"}
+        self.server.content_type = "application/json"
+        self.server.stream_chunks = []
+        self.server.chunk_delay = 0
         self.server.calls = []
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -136,6 +147,50 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("一二完整", messages)
         self.assertNotIn("一", messages)
         self.assertNotIn("一二", messages)
+
+
+    def test_sse_stream_updates_one_bubble_and_shows_plugin_progress(self):
+        events = [
+            {"event": "message", "content": "你好，", "role": "assistant"},
+            {"event": "message", "content": "我是智能助手。", "role": "assistant"},
+            {"event": "plugin_start", "content": "正在查询天气..."},
+            {"event": "plugin_end", "content": ""},
+            {"event": "message", "content": "今天北京天气晴朗，温度25℃。", "role": "assistant"},
+            {"event": "summary_response", "content": "你好，我是智能助手。今天北京天气晴朗，温度25℃。", "role": "assistant"},
+            {"event": "end"},
+        ]
+        self.server.content_type = "text/event-stream; charset=utf-8"
+        self.server.stream_chunks = [
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
+            for event in events
+        ]
+        self.server.chunk_delay = 0.06
+
+        pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+
+        chat.input_edit.setText("北京天气怎么样？")
+        chat.send_btn.click()
+
+        self.wait_for(lambda: chat.status_label.text() == "正在查询天气...")
+        self.wait_for(lambda: any(
+            bubble.text == "你好，我是智能助手。"
+            for bubble in chat.findChildren(MessageBubble)
+        ))
+        self.wait_for(lambda: chat._agent_thread is None)
+
+        final_text = "你好，我是智能助手。今天北京天气晴朗，温度25℃。"
+        bubbles = chat.findChildren(MessageBubble)
+        self.assertEqual(sum(bubble.text == final_text for bubble in bubbles), 1)
+        self.assertFalse(any("正在查询天气" in bubble.text for bubble in bubbles))
+        self.assertEqual(chat.status_label.text(), chat.agent_client.mode_label)
+
+        _, sent, headers = self.server.calls[0]
+        self.assertEqual(sent, {"input": "北京天气怎么样？", "uid": "fixture-user"})
+        normalized_headers = {key.lower(): value for key, value in headers.items()}
+        self.assertIn("text/event-stream", normalized_headers["accept"])
 
     def test_timeout_http_error_and_config_error(self):
         client = AgentClient.from_env()
