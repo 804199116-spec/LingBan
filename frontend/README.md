@@ -22,16 +22,30 @@ python -m venv .venv
 
 ## AgentArts 配置
 
-参照 [`.env.example`](.env.example) 设置进程环境变量。实际部署前必须由成员 A 提供并确认：
+成员 A 已确认当前运行时调用契约：
 
-1. 完整 POST endpoint。
-2. Agent ID、用户 ID 的传递位置。
-3. 请求 JSON 模板。
-4. 鉴权请求头及前缀。
-5. 成功、错误、完整任务快照和流式响应样例。
-6. 回复文本字段路径，以及完整任务快照字段路径。
+- POST endpoint：由 `AGENTARTS_API_URL` 配置，路径中的 `agent-arts-...` 是运行时名称。
+- 请求体模板：`{"query":"{message}"}`。
+- 请求头：`Content-Type: application/json`、`Authorization: Bearer <API_Key>`。
+- 会话头：`X-Hw-Agentarts-Session-Id`，桌面端每次启动自动生成一个 UUID；也可用 `AGENTARTS_SESSION_ID` 覆盖。
+- 用户头：`X-Hw-Agentarts-User-Id`，通过 `AGENTARTS_USER_ID` 设置稳定用户标识。
+- 单独提供的 Agent ID UUID 不属于上述请求体；当前运行时调用通过 endpoint 中的运行时名称路由，不会擅自把该 UUID 填入请求体。
+
+PowerShell 示例（在启动灵伴的同一个窗口执行）：
+
+```powershell
+$env:AGENTARTS_API_URL = "https://<gateway>/runtimes/<runtime-name>/invocations"
+$env:AGENTARTS_REQUEST_TEMPLATE_JSON = '{"query":"{message}"}'
+$env:AGENTARTS_AUTH_HEADER = "Authorization"
+$env:AGENTARTS_AUTH_SCHEME = "Bearer"
+$env:AGENTARTS_USER_ID = "lingban-member-b-test"
+$secureKey = Read-Host "请输入 AgentArts API Key" -AsSecureString
+$env:AGENTARTS_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Password
+```
 
 不要将密钥写入代码、提交到 Git 或放入截图。桌面端同时支持普通 JSON/文本响应和 SSE（Content-Type: text/event-stream）。SSE 每个 data: 帧携带 JSON，按 event 字段处理：message 增量输出、plugin_start/plugin_end 工具进度、summary_response.content 最终回复，收到 end 后才正常结束。SSE 模式不依赖 AGENTARTS_RESPONSE_PATH；任务面板仍只接受完整的 get_tasks(status=all) 快照，不会把工具执行步骤当作任务清单。
+
+注意：AgentArts 运行时调用本身尚未用真实 API Key 完成联调；API Key 需要由项目成员在本机安全配置。任务面板的真实 MCP 数据链路仍需与成员 C 的服务另行验证。
 
 ## 自动化测试
 
@@ -45,15 +59,15 @@ Pop-Location
 Remove-Item Env:QT_QPA_PLATFORM
 ```
 
-当前测试文件共包含 26 个测试用例：
+当前测试文件共包含 28 个测试用例：
 
 | 测试文件 | 用例数 | 覆盖范围 |
 |---|---:|---|
-| `test_agent_client.py` | 10 | 配置、模板、JSON/SSE 响应、工具事件、HTTP 错误和密钥脱敏 |
+| `test_agent_client.py` | 11 | 配置、模板、JSON/SSE 响应、工具事件、HTTP 错误和密钥脱敏 |
 | `test_agent_integration.py` | 6 | 本机模拟 AgentArts、SSE 增量气泡、工具进度、快照更新和异常处理 |
 | `test_task_panel.py` | 5 | 演示任务增删改完、持久化和远程只读快照 |
 | `test_desktop_startup.py` | 1 | 独立进程启动、任务保存与重启恢复 |
-| `test_mascot_geometry.py` | 4 | 方形比例、情绪轮廓一致性、边界和四种表情绘制 |
+| `test_mascot_geometry.py` | 5 | 方形比例、情绪轮廓一致性、边界和四种表情绘制 |
 
 测试用例数量是根据仓库测试代码统计的，不代表已经在当前执行环境全部通过。提交前必须在 Windows 本机和 GitHub Actions 中实际运行并保存通过记录。
 
