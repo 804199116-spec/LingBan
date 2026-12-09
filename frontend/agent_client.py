@@ -7,6 +7,7 @@ import math
 import os
 import re
 import socket
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from string import Formatter
@@ -143,12 +144,13 @@ class AgentClient:
     def __init__(
         self, endpoint: str | None, *, agent_id=None, api_key=None, user_id=None,
         timeout=30.0, request_template=None, response_path=None, snapshot_path=None,
-        auth_header="Authorization", auth_scheme=None,
+        auth_header="Authorization", auth_scheme=None, session_id=None,
     ):
         self.endpoint = (endpoint or "").strip()
         self.agent_id = agent_id or ""
         self.user_id = user_id or ""
         self.api_key = api_key or ""
+        self.session_id = session_id or str(uuid.uuid4())
         self.timeout = timeout
         self.request_template = request_template
         self.response_path = (response_path or "").strip()
@@ -177,6 +179,7 @@ class AgentClient:
         return cls(endpoint, agent_id=os.getenv("AGENTARTS_AGENT_ID"),
                    user_id=os.getenv("AGENTARTS_USER_ID"), timeout=timeout,
                    api_key=os.getenv("AGENTARTS_API_KEY") or os.getenv("AGENTARTS_TOKEN"),
+                   session_id=os.getenv("AGENTARTS_SESSION_ID") or None,
                    request_template=template, response_path=os.getenv("AGENTARTS_RESPONSE_PATH"),
                    snapshot_path=os.getenv("AGENTARTS_SNAPSHOT_PATH"),
                    auth_header=os.getenv("AGENTARTS_AUTH_HEADER") or "Authorization",
@@ -225,10 +228,22 @@ class AgentClient:
         if "message" not in used_fields:
             raise AgentConfigurationError("请求模板缺少 {message}，无法发送用户输入")
 
+        effective_user_id = user_id or self.user_id
+        if not isinstance(self.session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.session_id):
+            raise AgentConfigurationError("会话 ID 只能包含英文、数字、连字符和下划线，长度不超过 64")
+        if effective_user_id and (
+            not isinstance(effective_user_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", effective_user_id)
+        ):
+            raise AgentConfigurationError("用户 ID 只能包含英文、数字、连字符和下划线，长度不超过 128")
+
         headers = {
             "Content-Type": "application/json",
             "Accept": "text/event-stream, application/json, text/plain",
+            "X-Hw-Agentarts-Session-Id": self.session_id,
         }
+        if effective_user_id:
+            headers["X-Hw-Agentarts-User-Id"] = effective_user_id
         if self.api_key:
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", self.auth_header):
                 raise AgentConfigurationError("鉴权头名称格式无效")
