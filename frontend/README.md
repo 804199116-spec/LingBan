@@ -28,7 +28,7 @@ python -m venv .venv
 - 请求体模板：`{"query":"{message}"}`。
 - 请求头：`Content-Type: application/json`、`Authorization: Bearer <API_Key>`。
 - 会话头：`X-Hw-Agentarts-Session-Id`，桌面端每次启动自动生成一个 UUID；也可用 `AGENTARTS_SESSION_ID` 覆盖。
-- 用户头：`X-Hw-Agentarts-User-Id`，通过 `AGENTARTS_USER_ID` 设置稳定用户标识。
+- 用户头：`X-Hw-Agentgateway-User-Id`，通过 `AGENTARTS_USER_ID` 设置稳定用户标识。
 - 单独提供的 Agent ID UUID 不属于上述请求体；当前运行时调用通过 endpoint 中的运行时名称路由，不会擅自把该 UUID 填入请求体。
 
 PowerShell 示例（在启动灵伴的同一个窗口执行）：
@@ -43,7 +43,7 @@ $secureKey = Read-Host "请输入 AgentArts API Key" -AsSecureString
 $env:AGENTARTS_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Password
 ```
 
-不要将密钥写入代码、提交到 Git 或放入截图。桌面端同时支持普通 JSON/文本响应和 SSE（Content-Type: text/event-stream）。SSE 每个 data: 帧携带 JSON，按 event 字段处理：message 增量输出、plugin_start/plugin_end 工具进度、summary_response.content 最终回复，收到 end 后才正常结束。SSE 模式不依赖 AGENTARTS_RESPONSE_PATH；任务面板仍只接受完整的 get_tasks(status=all) 快照，不会把工具执行步骤当作任务清单。
+不要将密钥写入代码、提交到 Git 或放入截图。桌面端同时支持普通 JSON/文本响应和 SSE（Content-Type: text/event-stream）。SSE 每个 data: 帧携带 JSON。单智能体 message 从顶层 content 读取；工作流/多智能体 message 从 data.text 读取，并忽略 text=null 的结束节点；plugin_start/plugin_end 显示工具进度；summary_response.content 或 workflow_finished.data.outputs.responseContent 作为最终回复；收到 end（兼容 done）后才正常结束。SSE 模式不依赖 AGENTARTS_RESPONSE_PATH；任务面板仍只接受完整的 get_tasks(status=all) 快照，不会把工具执行步骤当作任务清单。
 
 注意：AgentArts 运行时调用本身尚未用真实 API Key 完成联调；API Key 需要由项目成员在本机安全配置。任务面板的真实 MCP 数据链路仍需与成员 C 的服务另行验证。
 
@@ -59,11 +59,11 @@ Pop-Location
 Remove-Item Env:QT_QPA_PLATFORM
 ```
 
-当前测试文件共包含 28 个测试用例：
+当前测试文件共包含 29 个测试用例：
 
 | 测试文件 | 用例数 | 覆盖范围 |
 |---|---:|---|
-| `test_agent_client.py` | 11 | 配置、模板、JSON/SSE 响应、工具事件、HTTP 错误和密钥脱敏 |
+| `test_agent_client.py` | 12 | 配置、模板、JSON/SSE 响应、工具事件、HTTP 错误和密钥脱敏 |
 | `test_agent_integration.py` | 6 | 本机模拟 AgentArts、SSE 增量气泡、工具进度、快照更新和异常处理 |
 | `test_task_panel.py` | 5 | 演示任务增删改完、持久化和远程只读快照 |
 | `test_desktop_startup.py` | 1 | 独立进程启动、任务保存与重启恢复 |
