@@ -168,7 +168,7 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(headers["authorization"], "Bearer test-key")
         self.assertEqual(headers["content-type"], "application/json")
         self.assertEqual(headers["x-hw-agentarts-session-id"], "session-test-001")
-        self.assertEqual(headers["x-hw-agentarts-user-id"], "lingban-member-b-test")
+        self.assertEqual(headers["x-hw-agentgateway-user-id"], "lingban-member-b-test")
         self.assertEqual(
             json.loads(opener.request.data.decode("utf-8")),
             {"query": "查询A12会议室在9:00到10:00的状态"},
@@ -232,6 +232,36 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(decoded[-1].text, "你好，我是智能助手。今天北京天气晴朗，温度25℃。")
         headers = {key.lower(): value for key, value in opener.request.header_items()}
         self.assertIn("text/event-stream", headers["accept"])
+
+    def test_workflow_sse_reads_nested_text_and_ignores_empty_end_node(self):
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            request_template={"query": "{message}"},
+        )
+        events = [
+            {"event": "message", "data": {"text": "会议室状态："}},
+            {"event": "message", "data": {"text": None, "node_type": "End"}},
+            {
+                "event": "workflow_finished",
+                "data": {
+                    "status": {"code": 1, "desc": "succeeded"},
+                    "outputs": {"responseContent": "会议室状态：空闲"},
+                },
+            },
+            {"event": "end"},
+        ]
+        body = b"".join(
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
+            for event in events
+        )
+        opener = FakeOpener(FakeResponse(body, "text/event-stream"))
+
+        with patch("agent_client.build_opener", return_value=opener):
+            decoded = list(client.iter_reply("查询A12会议室在9:00到10:00的状态"))
+
+        self.assertEqual(decoded[0], "会议室状态：")
+        self.assertIsInstance(decoded[-1], AgentReply)
+        self.assertEqual(decoded[-1].text, "会议室状态：空闲")
 
     def test_send_message_returns_sse_summary_for_synchronous_callers(self):
         client = AgentClient(
