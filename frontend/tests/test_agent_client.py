@@ -158,7 +158,7 @@ class AgentClientTests(unittest.TestCase):
             response_path="reply",
         )
         opener = FakeOpener(
-            FakeResponse(b'{"reply":"收到"}', "application/json")
+            FakeResponse('{"reply":"收到"}'.encode("utf-8"), "application/json")
         )
         with patch("agent_client.build_opener", return_value=opener):
             reply = client.send_message("查询A12会议室在9:00到10:00的状态")
