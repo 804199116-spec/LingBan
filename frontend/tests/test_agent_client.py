@@ -227,7 +227,7 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(decoded[4], "今天北京天气晴朗，温度25℃。")
         self.assertIsInstance(decoded[2], AgentProgress)
         self.assertEqual((decoded[2].event, decoded[2].content), ("plugin_start", "正在查询天气..."))
-        self.assertEqual((decoded[3].event, decoded[3].content), ("plugin_end", ""))
+        self.assertEqual((decoded[3].event, decoded[3].content), ("plugin_end", "工具执行完成"))
         self.assertIsInstance(decoded[-1], AgentReply)
         self.assertEqual(decoded[-1].text, "你好，我是智能助手。今天北京天气晴朗，温度25℃。")
         headers = {key.lower(): value for key, value in opener.request.header_items()}
