@@ -12,6 +12,7 @@ from agent_client import (
     AgentConfigurationError,
     AgentNetworkError,
     AgentProgress,
+    AgentReply,
     AgentNotFoundError,
     AgentPermissionError,
     AgentRateLimitError,
@@ -230,7 +231,7 @@ class AgentClientTests(unittest.TestCase):
         )
         cases = [
             (
-                'data: {"event":"summary_response","content":"已完成"}\\n\\n'.encode("utf-8"),
+                'data: {"event":"summary_response","content":"已完成"}\n\n'.encode("utf-8"),
                 "未收到 end",
             ),
             (
