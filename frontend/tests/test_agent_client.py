@@ -230,7 +230,7 @@ class AgentClientTests(unittest.TestCase):
         )
         cases = [
             (
-                b'data: {"event":"summary_response","content":"已完成"}\n\n',
+                'data: {"event":"summary_response","content":"已完成"}\\n\\n'.encode("utf-8"),
                 "未收到 end",
             ),
             (
