@@ -243,7 +243,7 @@ class AgentClient:
             "X-Hw-Agentarts-Session-Id": self.session_id,
         }
         if effective_user_id:
-            headers["X-Hw-Agentarts-User-Id"] = effective_user_id
+            headers["X-Hw-Agentgateway-User-Id"] = effective_user_id
         if self.api_key:
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*", self.auth_header):
                 raise AgentConfigurationError("鉴权头名称格式无效")
@@ -348,32 +348,70 @@ class AgentClient:
                 role = payload.get("role")
                 if role not in (None, "assistant"):
                     return None
+
+                # Agent mode emits top-level content; workflow and multi-agent
+                # modes emit data.text. End-node messages may legitimately have
+                # text=null and should not abort an otherwise successful stream.
                 content = payload.get("content")
+                if content is None and isinstance(payload.get("data"), dict):
+                    nested = payload["data"]
+                    content = nested.get("text")
+                    if content is None:
+                        content = nested.get("summary")
+                if content is None:
+                    return None
                 if not isinstance(content, str):
-                    raise AgentNetworkError("AgentArts message 事件缺少文本内容")
+                    raise AgentNetworkError("AgentArts message 文本字段格式无效")
                 return ("delta", content)
 
             if event in ("plugin_start", "plugin_end"):
                 content = payload.get("content", "")
                 if not isinstance(content, str):
                     content = ""
+                if not content:
+                    plugin = payload.get("plugin")
+                    name = plugin.get("name") if isinstance(plugin, dict) else None
+                    if event == "plugin_start":
+                        content = f"正在调用工具：{name}" if isinstance(name, str) and name else "正在调用工具…"
+                    else:
+                        content = "工具执行完成"
                 return ("progress", AgentProgress(event, content))
 
             if event == "summary_response":
                 content = payload.get("content")
+                if content is None and isinstance(payload.get("data"), dict):
+                    content = payload["data"].get("content")
                 if not isinstance(content, str) or not content.strip():
                     raise AgentNetworkError("AgentArts summary_response 缺少最终回复文本")
                 summary_reply = AgentReply(content.strip(), payload)
                 return None
 
-            if event == "end":
+            if event == "workflow_finished":
+                data = payload.get("data")
+                if isinstance(data, dict):
+                    status = data.get("status")
+                    if isinstance(status, dict) and (
+                        status.get("code") == 2 or status.get("desc") == "failed"
+                    ):
+                        detail = data.get("error_message") or data.get("error_msg") or "工作流执行失败"
+                        raise AgentNetworkError(f"AgentArts 工作流执行失败：{_safe_error_summary(detail)}")
+                    outputs = data.get("outputs")
+                    content = outputs.get("responseContent") if isinstance(outputs, dict) else None
+                    if isinstance(content, str) and content.strip():
+                        summary_reply = AgentReply(content.strip(), payload)
+                return None
+
+            if event in ("end", "done"):
                 ended = True
                 return None
 
-            if event in ("error", "chat.error"):
+            if event in ("error", "chat.error", "exception"):
                 detail = payload.get("message") or payload.get("error") or payload.get("content")
                 if isinstance(detail, dict):
                     detail = detail.get("message") or detail.get("detail")
+                if not detail and isinstance(payload.get("data"), dict):
+                    data = payload["data"]
+                    detail = data.get("message") or data.get("error_msg") or data.get("error_reason")
                 safe_detail = _safe_error_summary(detail)
                 suffix = f"：{safe_detail}" if safe_detail else ""
                 raise AgentNetworkError(f"AgentArts 流式请求失败{suffix}")
@@ -438,7 +476,7 @@ class AgentClient:
         if not ended:
             raise AgentNetworkError("AgentArts 流式响应提前结束，未收到 end 事件")
         if summary_reply is None:
-            raise AgentNetworkError("AgentArts 流式响应已结束，但没有 summary_response 最终结果")
+            raise AgentNetworkError("AgentArts 流式响应已结束，但没有 summary_response 或 workflow_finished 最终结果")
         yield summary_reply
 
     def _normalize_response(self, text, *, user_id=None, plain=False):
