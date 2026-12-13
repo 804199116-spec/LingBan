@@ -1,103 +1,135 @@
-# 数据库说明
+# 数据库说明（第二阶段）
 
-第一阶段使用 SQLite 单文件数据库，不引入 ORM。所有 SQL 集中在
-[services/task_service.py](../backend/services/task_service.py)，全部使用参数化查询。
+SQLite 单文件数据库，不引入 ORM。所有 SQL 集中在 `backend/services/*_service.py`
+和 `backend/services/memory_store.py`，全部使用参数化查询。
 
-## 1. 数据库文件与初始化
+## 1. 文件与初始化（含迁移）
 
 | 项目 | 值 |
 |---|---|
-| 文件路径 | `backend/data/lingban.db`（由 `DATABASE_PATH` 环境变量可覆盖） |
-| 初始化脚本 | [backend/database/init_db.py](../backend/database/init_db.py) |
-| 初始化命令 | `python -m database.init_db`（工作目录必须在 `backend/`） |
-| 幂等性 | 全部使用 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`，可重复执行不丢数据 |
-| 目录创建 | `db.get_connection()` 会自动 `mkdir -p data/`，无需手动建目录 |
+| 文件路径 | `backend/data/lingban.db`（可用环境变量 `DATABASE_PATH` 覆盖） |
+| 初始化/迁移脚本 | [backend/database/init_db.py](../backend/database/init_db.py) |
+| 命令 | `python -m database.init_db`（工作目录必须是 `backend/`） |
+| 迁移方式 | 全部 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`，**幂等**，可反复执行 |
+| 目录创建 | `db.get_connection()` 自动 `mkdir -p data/` |
 
-## 2. tasks 表结构
+> 阶段二的迁移就是"再执行一次 `init_db`"：已有的 `tasks` 表和数据完全不受影响，
+> 只会新增 `memories`、`user_profiles`、`emotion_states` 三张表。
 
-```sql
-CREATE TABLE IF NOT EXISTS tasks (
-    task_id           TEXT PRIMARY KEY NOT NULL,
-    user_id           TEXT NOT NULL,
-    title             TEXT NOT NULL CHECK (length(trim(title)) > 0),
-    description       TEXT NOT NULL DEFAULT '',
-    priority          TEXT NOT NULL DEFAULT 'P1' CHECK (priority IN ('P0','P1','P2')),
-    deadline          TEXT,
-    estimated_minutes INTEGER CHECK (
-                          estimated_minutes IS NULL
-                          OR (typeof(estimated_minutes) = 'integer' AND estimated_minutes > 0)
-                      ),
-    status            TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed')),
-    created_at        TEXT NOT NULL,
-    completed_at      TEXT
-);
+### 数据备份（零依赖）
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -c "import sqlite3;s=sqlite3.connect('data/lingban.db');d=sqlite3.connect('data/lingban.backup.db');s.backup(d);d.close();print('backup done')"
 ```
 
-| 字段 | 类型 | 空值 | 说明 | 写入方 |
-|---|---|---|---|---|
-| `task_id` | TEXT | 否 | 主键，`task_` + 32 位 uuid4 hex | 后端自动生成 |
-| `user_id` | TEXT | 否 | 业务数据归属标识 | 调用方传入 |
-| `title` | TEXT | 否 | 任务标题，DB 层也挡空白 | 调用方 |
-| `description` | TEXT | 否（默认 `''`） | 允许空字符串，但不允许 NULL | 调用方，缺省 `''` |
-| `priority` | TEXT | 否（默认 `P1`） | 只允许 `P0`/`P1`/`P2` | 调用方 |
-| `deadline` | TEXT | 是 | ISO 8601 带时区字符串 | 调用方 |
-| `estimated_minutes` | INTEGER | 是 | 必须 > 0 | 调用方 |
-| `status` | TEXT | 否（默认 `pending`） | 只允许 `pending`/`completed` | 后端控制 |
-| `created_at` | TEXT | 否 | 创建时间，UTC ISO 8601 | 后端自动写入 |
-| `completed_at` | TEXT | 是 | 完成时间，只在首次完成时写入 | 后端自动写入 |
+恢复：把 `lingban.backup.db` 改名成 `lingban.db`（先停服务）。
 
-### 字段类型与约束说明
+## 2. 四张表
 
-- **时间统一用 TEXT 存 ISO 8601 字符串**，而不是 SQLite 的 `DATETIME`：字符串按字典序即按时间排序，
-  跨库迁移也不失真。写入统一 `datetime.now(timezone.utc).isoformat(timespec="seconds")`。
-- **约束做了两层**：DB 层 `CHECK` 兜底（防止绕过应用层直接写库），应用层 Pydantic 先挡（给出可读的中文报错）。
-  Pydantic 层的约束比 DB 层更严：`deadline` 的"必须带时区"只能在校验器里做。
-- `description` 用 `NOT NULL DEFAULT ''` 而不是可空，避免"空描述"出现 NULL 和 '' 两种表示。
-- `estimated_minutes` 额外用 `typeof(...) = 'integer'` 防止写入 `'abc'` 这类脏数据。
+### tasks（阶段一，未改动）
+
+| 字段 | 类型 | 空值 | 说明 |
+|---|---|---|---|
+| `task_id` | TEXT | 否 | 主键，`task_` + uuid |
+| `user_id` | TEXT | 否 | 归属用户 |
+| `title` | TEXT | 否 | DB 层也挡空白 |
+| `description` | TEXT | 否（默认 `''`） | 允许空串，不允许 NULL |
+| `priority` | TEXT | 否（默认 `P1`） | `P0/P1/P2` |
+| `deadline` | TEXT | 是 | ISO 8601 带时区 |
+| `estimated_minutes` | INTEGER | 是 | > 0 |
+| `status` | TEXT | 否（默认 `pending`） | `pending/completed` |
+| `created_at` | TEXT | 否 | UTC ISO 8601 |
+| `completed_at` | TEXT | 是 | 首次完成时间 |
+
+### memories（长期记忆）
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `memory_id` | TEXT | 主键 | `mem_` + uuid |
+| `user_id` | TEXT | NOT NULL | 归属用户 |
+| `content` | TEXT | 非空、去空白后长度 > 0、应用层限 2000 字 | 单条明确内容 |
+| `memory_type` | TEXT | `summary/semantic/preference/episodic` | 记忆类型 |
+| `importance` | REAL | 0 ≤ x ≤ 1 | 重要度 |
+| `source` | TEXT | 默认 `conversation` | 来源 |
+| `created_at` / `updated_at` | TEXT | NOT NULL | 创建/最后更新时间 |
+| `expires_at` | TEXT | 可空 | 过了就不参与检索 |
+
+### user_profiles（用户画像）
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `profile_id` | TEXT | 主键 | `profile_` + uuid |
+| `user_id` | TEXT | **UNIQUE** | 一个用户一份画像 |
+| `learning_work` | TEXT | 可空 | 学习方向/项目目标 |
+| `interests` | TEXT | 可空 | **JSON 字符串数组**，最多 20 项 |
+| `interaction_preferences` | TEXT | 可空 | 例如"喜欢分步骤解释" |
+| `goals` | TEXT | 可空 | 当前目标 |
+| `last_source` | TEXT | 默认 `conversation` | 最近一次更新来源（便于校正） |
+| `created_at` / `updated_at` | TEXT | NOT NULL | 更新时间每次成功更新都刷新 |
+
+### emotion_states（情绪状态）
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `emotion_id` | TEXT | 主键 | `emo_` + uuid |
+| `user_id` | TEXT | NOT NULL | 归属用户 |
+| `emotion` | TEXT | `joy/sadness/anxiety/anger/tired/calm/uncertain` | 与 AgentArts 约定的枚举 |
+| `intensity` | REAL | 可空，0 ≤ x ≤ 1 | 强度 |
+| `confidence` | REAL | 可空，0 ≤ x ≤ 1 | 模型置信度 |
+| `user_need` | TEXT | 可空 | `emotional_support/problemsolving/listening/celebration` |
+| `created_at` | TEXT | NOT NULL | 记录时间 |
+| `expires_at` | TEXT | 可空 | 短期状态可设过期 |
 
 ## 3. 索引
 
-| 索引 | 覆盖查询 | 用途 |
+| 索引 | 表 | 覆盖查询 |
 |---|---|---|
-| `idx_tasks_user_id` | `WHERE user_id = ?` | 用户维度过滤 |
-| `idx_tasks_user_status` | `WHERE user_id = ? AND status = ?` | 用户 + 状态联合过滤（`get_tasks` 最热路径） |
+| `idx_tasks_user_id` | tasks | 按用户过滤 |
+| `idx_tasks_user_status` | tasks | 用户 + 状态 |
+| `idx_memories_user_id` | memories | 按用户检索 |
+| `idx_memories_user_type` | memories | 用户 + 记忆类型 |
+| `idx_memories_user_created` | memories | 用户 + 时间排序 |
+| `idx_profiles_user_id` | user_profiles | 按用户读取（`UNIQUE` 已有隐式索引，这是显式备份） |
+| `idx_emotion_user_created` | emotion_states | 用户 + 最近记录 |
 
-`task_id` 是主键，自带唯一索引，`complete_task` 的 `WHERE user_id = ? AND task_id = ?` 直接命中主键。
+## 4. 数据隔离怎么实现的
 
-## 4. 用户数据隔离的实现
+**四条业务线共用同一套原则：SQL 永远同时带 `user_id` 和主键**。
 
-隔离**不是靠前端传对参数**，而是靠三条：
+| 操作 | 关键 SQL 片段 |
+|---|---|
+| 读记忆 | `WHERE user_id = ?`（+ `memory_type`、`expires_at`） |
+| 改/删记忆 | `WHERE user_id = ? AND memory_id = ?` |
+| 读画像 | `WHERE user_id = ?`（`user_id` 上有 UNIQUE） |
+| 清情绪 | `DELETE ... WHERE user_id = ?` |
+| 完成任务 | `WHERE user_id = ? AND task_id = ?` |
 
-1. **`get_tasks`**：SQL 永远带 `WHERE user_id = ?`，参数由调用方传入，无分支可绕过。
-   ```sql
-   SELECT * FROM tasks WHERE user_id = ? [AND status = ?]
-   ```
-2. **`complete_task`**：做的是 `UPDATE ... WHERE user_id = ? AND task_id = ?`，
-   不是 `WHERE task_id = ?`。所以拿别人的 `task_id` 也匹配不到任何行。
-3. **不泄露存在性**：`rowcount == 0` 时统一返回"任务不存在，或者不属于该用户"，
-   不区分"真的不存在"和"存在但不是你的"，避免被探测。
+`rowcount == 0` 时统一返回 `NOT_FOUND`，**不区分**"不存在"和"不是你的"，
+避免被用来探测别人的数据是否存在。已由 `tests/test_user_isolation.py` 覆盖。
 
-已通过测试 `test_user_isolation` 验证：`u_002` 查不到 `u_001` 的任务，也不能完成它。
+> `user_id` 与 `MCP_API_KEY` 是两层：API Key 是**服务访问凭证**，`user_id` 是**数据归属**。
+> 正式多用户场景仍需建立可信身份映射，不能只依赖模型自填 `user_id`。
 
-> `user_id` 与 `MCP_API_KEY` 是两个层面：API Key 是**服务访问凭证**（你能否调用这个服务），
-> `user_id` 是**业务数据归属**（这些任务属于谁）。两者不能混用。
-> 正式多用户场景需要建立可信的身份映射，不能只依赖大模型自己填 `user_id` —— 这是已知的后续风险点。
+## 5. 事务与连接
 
-## 5. 事务与连接管理
+`backend/database/db.py` 用 `@contextmanager` 封装：进入时确保目录存在、开连接、
+设置 `row_factory = sqlite3.Row`；正常结束 `commit()`，异常 `rollback()` 并重抛，
+`finally` 一定 `close()`。
 
-[backend/database/db.py](../backend/database/db.py) 用 `@contextmanager` 封装：
+## 6. 有效期与容量控制
 
-- 进入时确保 `data/` 目录存在，`sqlite3.connect(...)`，并设置 `row_factory = sqlite3.Row`（可按列名取值）
-- 正常退出 `commit()`，抛异常 `rollback()` 后重新抛出，`finally` 里一定 `close()`
+| 对象 | 规则 |
+|---|---|
+| 记忆 | `expires_at` 过期后不参与检索（数据保留，可后续做归档） |
+| 情绪 | 每次保存时清理过期记录，且每人最多保留 **20** 条（`emotion_service.RETENTION`） |
+| 任务 | 不自动清理 |
 
-## 6. 持久化验证
+## 7. 与其他存储的分工
 
-```powershell
-# 建任务 → 关闭服务 → 重启 → 再查询，数据仍在
-python main.py
-# 另一个窗口用 MCP 调 add_task，然后 Ctrl+C 关闭服务
-python main.py
-# 再调 get_tasks，仍能查到之前创建的任务
-```
+| 存储 | 存什么 | 状态 |
+|---|---|---|
+| SQLite | 任务、记忆、画像、情绪的**结构化数据** | 当前唯一数据源 |
+| 华为 Memory Store | 语义检索用的记忆文本（若接入） | **未接入**；已通过 `services/memory_store.py` 的 `MemoryStore` 接口预留替换点 |
 
-数据库文件落盘在 `backend/data/lingban.db`，重启服务不丢。`*.db` 已在 `.gitignore` 中，不会进仓库。
+接入 Memory Store 时只需替换 `get_memory_store()` 的实现，业务层与 MCP 工具不变。

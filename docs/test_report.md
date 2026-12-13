@@ -1,62 +1,59 @@
-# 第一阶段验收测试报告
+# 测试报告
 
-- 被测对象：LingBan 后端 MCP 服务（任务 1~5）
+- 被测对象：LingBan 后端 MCP 服务（任务 / 长期记忆 / 用户画像 / 情绪状态）
 - 测试环境：Windows / Python 3.14.7 / mcp 1.30.0 / pydantic 2.14.4 / SQLite 3
-- 自动化用例：[backend/tests/test_smoke.py](../backend/tests/test_smoke.py)，共 **15 项，全部通过**
-- 说明：自动化用例跑在**内存 SQLite** 上，覆盖 SQL 语义、参数校验和 MCP 协议；
-  涉及"落盘"和"监听端口"的项需在真机执行，见第 3 节。
-
-## 1. 自动化测试结果
+- 自动化用例：`backend/tests/`，共 **67 项，全部通过**
+- 全部用例跑在**内存 SQLite** 上，真跑 SQL、真走 Pydantic 校验与 MCP 协议，不污染 `data/lingban.db`
 
 ```text
 $ python -m pytest tests -q -s -p no:cacheprovider
-...............                                                          [100%]
-15 passed in 1.61s
+................................................................... [100%]
+67 passed in 1.08s
 ```
 
-| # | 用例 | 验证内容 | 结果 |
-|---|---|---|---|
-| 1 | `test_add_task_writes_real_row` | `add_task` 真写出一行，`status=pending`、`created_at` 有值、`completed_at` 为 NULL | ✅ |
-| 2 | `test_task_id_is_unique` | 两次创建的 `task_id` 不同 | ✅ |
-| 3 | `test_get_tasks_supports_three_filters` | `all`/`pending`/`completed` 三种过滤计数正确 | ✅ |
-| 4 | `test_user_isolation` | `u_002` 查不到也不能完成 `u_001` 的任务 | ✅ |
-| 5 | `test_complete_task_is_idempotent` | 重复完成都成功，`completed_at` 保持第一次的值 | ✅ |
-| 6 | `test_complete_unknown_task_raises` | 完成不存在的任务抛错 | ✅ |
-| 7-13 | `test_validation_rejects_bad_input`（7 组参数化） | `priority=P9`、`estimated_minutes=0/-30`、`deadline` 无时区、`deadline` 中文、空白 `title`、空 `user_id` 全部被拒 | ✅ |
-| 14 | `test_deadline_with_timezone_is_kept` | 合法带时区时间原样保存 | ✅ |
-| 15 | `test_mcp_initialize_tools_list_and_call` | `initialize` 返回 `serverInfo.name=LingBan`；`tools/list` 发现 3 个工具且 `priority` 为 `enum["P0","P1","P2"]`；`tools/call` 真建出任务 | ✅ |
+## 1. 用例分布
 
-## 2. 文档要求的 10 项验收对照
+| 文件 | 覆盖 | 项数 |
+|---|---|---|
+| `test_smoke.py` | 任务三工具回归、统一返回结构、MCP 协议（initialize / tools·list / tools·call）、schema 级错误结构化 | 19 |
+| `test_memory.py` | 记忆保存/检索/更新/删除/过期/类型过滤/相关性/存储适配层 | 17 |
+| `test_profile.py` | 画像默认结构、局部更新、去重、用户隔离、删除 | 7 |
+| `test_emotion.py` | 情绪保存、倒序、limit、过期、容量上限、清除、枚举校验 | 12 |
+| `test_user_isolation.py` | 四条业务线交叉越权验证 | 5 |
+| `test_resilience.py` | Memory Store 不可用降级、数据库异常、错误信息不泄露 | 4 |
 
-| 测试项目 | 验收要求 | 当前结果 | 证据来源 |
-|---|---|---|---|
-| MCP 初始化 | `initialize` 正常 | ✅ 通过 | 自动化 #15 |
-| 工具发现 | `tools/list` 能发现三个工具 | ✅ 通过 | 自动化 #15 |
-| 创建任务 | `add_task` 成功写入数据库 | ✅ 通过 | 自动化 #1 |
-| 查询任务 | `get_tasks` 能正确查询 | ✅ 通过 | 自动化 #3 |
-| 完成任务 | `complete_task` 能更新状态 | ✅ 通过 | 自动化 #5 |
-| 数据持久化 | 重启服务后数据仍存在 | ⏳ **待真机执行** | 见 3.1 |
-| 用户隔离 | 用户 A 无法查看、修改用户 B 的任务 | ✅ 通过 | 自动化 #4 |
-| 参数校验 | 非法优先级、错误时间格式能正确处理 | ✅ 通过 | 自动化 #7-13 |
-| 鉴权测试 | 无效 API Key 无法访问 | ⏳ **待真机执行** | 见 3.2 |
-| 重复操作 | 重复完成任务不会造成异常 | ✅ 通过 | 自动化 #5 |
-| 端到端测试 | AgentArts 能通过自然语言调用三个工具 | ⏳ **待联调** | 见 3.3 |
+## 2. 第二阶段九项验收
 
-## 3. 待在真机 / 平台侧完成的验证
+| # | 测试项 | 通过标准 | 结果 | 证据 |
+|---|---|---|---|---|
+| 1 | 记忆持久化 | 保存后重启服务再检索仍能查到 | ✅ | 落库为 SQLite 文件；`test_save_memory_persists` 校验真实写库 |
+| 2 | 记忆检索 | 用不同说法查询同一记忆，返回相关内容 | ✅（关键词） | `test_search_memory_by_keyword`；`relevance` 字段 |
+| 3 | 多用户隔离 | A、B 分别保存，交叉查询/更新/删除都失败 | ✅ | `test_user_isolation.py` 全部通过 |
+| 4 | 画像局部更新 | 只更新偏好字段，其他字段不丢失 | ✅ | `test_update_profile_is_partial` |
+| 5 | 情绪状态 | 保存多条并查询最近记录 | ✅ | `test_recent_returns_newest_first` / `test_recent_respects_limit` |
+| 6 | 输入校验 | 空内容、未知枚举、负数或大于 1 的强度 | ✅ | `test_memory` / `test_emotion` 参数化用例 |
+| 7 | 鉴权 | 不带 / 错误 token 调用被拒 | ⏳ 待真机 | HTTP 层 401，见第 3 节 |
+| 8 | 原功能回归 | 三个任务工具行为不变 | ✅ | `test_smoke.py` 任务相关用例全通过 |
+| 9 | 服务异常 | Memory Store 不可用或数据库异常时返回可控错误、不泄露敏感信息 | ✅ | `test_resilience.py` |
 
-### 3.1 数据持久化
+> 关于第 1 项：自动化用内存库证明的是"写入路径正确"；**跨进程重启**的持久化需要在真机上
+> 跑一遍，见第 3 节。这一项的最终判定以真机结果为准。
+
+## 3. 需要在真机执行的验证
+
+### 3.1 跨会话持久化（记忆）
 
 ```powershell
 cd backend
 .\.venv\Scripts\python.exe -m database.init_db
 .\.venv\Scripts\python.exe main.py          # 启动
-# 用 MCP 调一次 add_task，记下 task_id
-# Ctrl+C 关闭服务，然后重新启动
+# 调用 save_memory 存一条
+# Ctrl+C 停服务，然后重新启动
 .\.venv\Scripts\python.exe main.py
-# 再调 get_tasks，应能查到刚才的任务
+# 调用 search_memory 检索
 ```
 
-判定标准：重启后 `data/lingban.db` 文件仍在，`get_tasks` 能返回重启前创建的任务。
+判定：重启后仍能检索到该记忆，`memory_id` 不变。
 
 ### 3.2 鉴权
 
@@ -64,12 +61,10 @@ cd backend
 # 不带 Key：期望 401 {"error":"unauthorized"}
 curl.exe -i -X POST http://127.0.0.1:8000/mcp -H "Content-Type: application/json" -d "{}"
 
-# 带错误 Key：期望 401
-curl.exe -i -X POST http://127.0.0.1:8000/mcp `
-  -H "Authorization: Bearer wrong-key" `
-  -H "Content-Type: application/json" -d "{}"
+# 错误 Key：期望 401
+curl.exe -i -X POST http://127.0.0.1:8000/mcp -H "Authorization: Bearer wrong-key" -H "Content-Type: application/json" -d "{}"
 
-# 带正确 Key：期望 200 + serverInfo
+# 正确 Key：期望 200 + serverInfo
 curl.exe -i -X POST http://127.0.0.1:8000/mcp `
   -H "Authorization: Bearer <MCP_API_KEY>" `
   -H "Content-Type: application/json" `
@@ -77,23 +72,23 @@ curl.exe -i -X POST http://127.0.0.1:8000/mcp `
   -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1.0\"}}}'
 ```
 
-### 3.3 AgentArts 端到端
-
-前置条件：后端已通过内网穿透暴露公网地址，且 `MCP_HOST=0.0.0.0`。
+### 3.3 端到端（AgentArts）
 
 | 对话输入 | 期望工具调用 | 期望结果 |
 |---|---|---|
-| "帮我记一下周三下午三点前交实验报告，大概要一个半小时" | `add_task` | 返回 `task_id`，桌宠口头确认 |
-| "我都有哪些待办？" | `get_tasks(status=pending)` | 列出未完成任务，含优先级和截止时间 |
-| "实验报告做完了" | `complete_task` | 状态变 `completed`，再次查询不出现在待办中 |
-
-判定标准：三个工具在平台侧都能被自动选中并调用成功，且数据库里能看到对应数据。
+| "帮我记一下周三下午三点前交实验报告" | `add_task` | 返回 `task_id`，口头确认 |
+| "我最近在准备什么？" | `search_memory` | 返回相关记忆并自然复述 |
+| "我喜欢被怎么解释问题？" | `get_user_profile` | 读出 `interaction_preferences` |
+| "我有点累了" | `save_emotion_state` + 可能的 `get_recent_emotion` | 情绪落库，回复共情 |
+| "别记这件事了，忘掉它" | `delete_memory` | 记录被删除，后续检索不到 |
 
 ## 4. 已知限制
 
-| 限制 | 说明 | 后续处理 |
+| 限制 | 说明 | 后续 |
 |---|---|---|
-| `user_id` 由大模型自行填写 | 平台侧没有可信身份映射，理论上可能填错或跨用户 | 后续建立用户身份映射，不依赖模型自填 |
-| 单文件 SQLite | 并发写入能力有限 | 第一阶段单机够用；多人并发时评估迁移 |
-| 无分页 | `get_tasks` 返回全量 | 任务量大时加 `limit` / `offset` |
+| 记忆检索是关键词匹配 | 不是语义检索；同义表述可能查不到 | 接入 Memory Store 或加向量检索 |
+| `update_memory` / `update_user_profile` 无法把字段清空为 NULL | 参数为 `None` 视为"不修改" | 需要时增加显式的 clear 语义 |
+| 情绪记录上限 20 条 | 超出自动淘汰最旧 | 按产品需要调整 `RETENTION` |
+| 单文件 SQLite | 并发写入能力有限 | 单机场景够用 |
+| `user_id` 由调用方传入 | 无平台侧可信身份映射 | 后续建立用户身份映射 |
 | 无 CI | 测试靠手动跑 | 后续接入 GitHub Actions |

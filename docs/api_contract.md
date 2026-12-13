@@ -1,158 +1,68 @@
-# 三个 MCP 工具接口文档
+# MCP 工具接口文档（第二阶段）
 
-> 本文档中的 Schema 与示例响应**直接从运行中的服务导出**（`tools/list` + `tools/call`），
-> 与代码保持一致。对应实现：[tools/task_tools.py](../backend/tools/task_tools.py)。
+> 本文档的 Schema 与示例**从运行中的服务导出**（`tools/list` + `tools/call`），与代码一致。
+> 对应实现：[tools/](../backend/tools/)。最后更新：2026-12-12。
 
-- 服务地址：`http://<host>:<port>/mcp`
-- 传输协议：Streamable HTTP
-- 鉴权：`Authorization: Bearer <MCP_API_KEY>`
-- 三个工具必须通过 `tools/list` 被发现，通过 `tools/call` 调用
+## 总览
+
+| 项目 | 值 |
+|---|---|
+| 服务地址 | `http://<host>:<port>/mcp` |
+| 传输协议 | Streamable HTTP |
+| 鉴权 | `Authorization: Bearer <MCP_API_KEY>`（或 `X-API-Key`） |
+| 工具数量 | **13 个**：任务 3 + 记忆 4 + 画像 3 + 情绪 3 |
+| 调用方 | AgentArts 智能体（业务逻辑由它决定何时调用） |
+
+## 统一返回结构
+
+**所有工具、无论成功失败，都返回同一个形状**：
+
+```json
+// 成功
+{ "success": true,  "data": { }, "message": "操作成功", "error_code": null }
+
+// 失败
+{ "success": false, "data": null, "message": "任务不存在，或者不属于该用户", "error_code": "NOT_FOUND" }
+```
+
+| error_code | 含义 | 典型场景 |
+|---|---|---|
+| `INVALID_ARGUMENT` | 参数不合法 | 优先级不是 P0/P1/P2、deadline 缺时区、情绪不在枚举内 |
+| `NOT_FOUND` | 记录不存在或不属于该用户 | 完成别人的任务、改别人的记忆 |
+| `UNAUTHORIZED` | 未授权 | 缺 API Key / Key 错误（HTTP 401，见下） |
+| `CONFLICT` | 资源冲突 | 预留 |
+| `INTERNAL_ERROR` | 服务内部错误 | 数据库或存储不可用；**不会返回堆栈和密钥** |
+
+> 说明：参数在进入工具前由 inputSchema 校验，校验失败同样会被翻译成上表结构，
+> 因此调用方**只需要解析一种形状**。
+> 鉴权失败发生在 HTTP 层，返回 `401 {"error":"unauthorized"}`，不会进入 MCP 业务层。
+
+## 工具清单
+
+| 分组 | 工具 | 用途 |
+|---|---|---|
+| 任务 | `add_task` / `get_tasks` / `complete_task` | 第一阶段能力，**名称和行为保持不变** |
+| 记忆 | `save_memory` / `search_memory` / `update_memory` / `delete_memory` | 跨会话保存与检索长期记忆 |
+| 画像 | `get_user_profile` / `update_user_profile` / `delete_user_profile` | 相对稳定的用户偏好、目标 |
+| 情绪 | `save_emotion_state` / `get_recent_emotion` / `clear_emotion_state` | 短期情绪状态 |
 
 ---
 
-## 1. `add_task` —— 创建任务
+# 一、任务（阶段一，保持兼容）
 
-创建一个任务并写入 SQLite，自动生成 `task_id`、`created_at`，默认状态 `pending`。
+## `add_task`
 
-### 参数 Schema
+```json
+{"properties":{"user_id":{"type":"string","minLength":1,"description":"用户 ID"},"title":{"type":"string","minLength":1,"description":"任务标题"},"description":{"type":"string","default":"","description":"任务描述，允许为空"},"priority":{"type":"string","enum":["P0","P1","P2"],"default":"P1"},"deadline":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"description":"ISO 8601 时间，必须包含时区"},"estimated_minutes":{"anyOf":[{"type":"integer","exclusiveMinimum":0},{"type":"null"}],"default":null,"description":"预计耗时（分钟），必须大于 0"}},"required":["user_id","title"],"type":"object"}
+```
+
+成功：
 
 ```json
 {
-  "type": "object",
-  "properties": {
-    "user_id": {
-      "type": "string",
-      "minLength": 1,
-      "description": "用户 ID"
-    },
-    "title": {
-      "type": "string",
-      "minLength": 1,
-      "description": "任务标题"
-    },
-    "description": {
-      "type": "string",
-      "default": "",
-      "description": "任务描述，允许为空"
-    },
-    "priority": {
-      "type": "string",
-      "enum": ["P0", "P1", "P2"],
-      "default": "P1",
-      "description": "优先级：P0/P1/P2"
-    },
-    "deadline": {
-      "anyOf": [{ "type": "string" }, { "type": "null" }],
-      "default": null,
-      "description": "ISO 8601 时间，必须包含时区"
-    },
-    "estimated_minutes": {
-      "anyOf": [
-        { "type": "integer", "exclusiveMinimum": 0 },
-        { "type": "null" }
-      ],
-      "default": null,
-      "description": "预计耗时（分钟），必须大于 0"
-    }
-  },
-  "required": ["user_id", "title"]
-}
-```
-
-### 参数说明
-
-| 参数 | 类型 | 必填 | 约束 | 说明 |
-|---|---|---|---|---|
-| `user_id` | string | 是 | 非空、非空白 | 用户 ID |
-| `title` | string | 是 | 非空、非空白 | 任务标题 |
-| `description` | string | 否 | — | 默认空字符串 |
-| `priority` | string | 否 | `P0` / `P1` / `P2` | 默认 `P1` |
-| `deadline` | string \| null | 否 | ISO 8601 **且必须带时区** | 统一转为 `isoformat()` 存储 |
-| `estimated_minutes` | integer \| null | 否 | 必须 > 0 | 预计耗时（分钟） |
-
-### 成功返回
-
-```json
-{
-  "ok": true,
-  "message": "任务创建成功",
-  "task": {
-    "task_id": "task_d4c9cdf340c14a41a6c33f9310cd314c",
-    "user_id": "u_001",
-    "title": "交实验报告",
-    "description": "周三前交给老师",
-    "priority": "P1",
-    "deadline": "2026-12-03T15:00:00+08:00",
-    "estimated_minutes": 90,
-    "status": "pending",
-    "created_at": "2026-12-02T13:14:27+00:00",
-    "completed_at": null
-  }
-}
-```
-
-### 失败返回
-
-非法优先级（`P9`），在参数校验阶段就被拒绝，`isError: true`：
-
-```text
-Error executing tool add_task: 1 validation error for add_taskArguments
-priority
-  Input should be 'P0', 'P1' or 'P2' [type=literal_error, input_value='P9', input_type=str]
-```
-
-`deadline` 缺少时区（`2026-12-03T15:00:00`）：
-
-```text
-Error executing tool add_task: 1 validation error for TaskCreate
-deadline
-  Value error, deadline 必须包含时区，例如 2026-12-03T15:00:00+08:00 [type=value_error, input_value='2026-12-03T15:00:00', input_type=str]
-```
-
----
-
-## 2. `get_tasks` —— 查询任务
-
-返回该用户自己的任务，支持按状态过滤。**只能查到 `user_id` 自己的任务。**
-
-### 参数 Schema
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "user_id": {
-      "type": "string",
-      "minLength": 1,
-      "description": "用户 ID"
-    },
-    "status": {
-      "type": "string",
-      "enum": ["pending", "completed", "all"],
-      "default": "all",
-      "description": "pending/completed/all，默认 all"
-    }
-  },
-  "required": ["user_id"]
-}
-```
-
-### 参数说明
-
-| 参数 | 类型 | 必填 | 约束 | 说明 |
-|---|---|---|---|---|
-| `user_id` | string | 是 | 非空、非空白 | 只返回该用户的任务 |
-| `status` | string | 否 | `pending` / `completed` / `all` | 默认 `all` |
-
-### 成功返回
-
-```json
-{
-  "ok": true,
-  "status": "all",
-  "count": 1,
-  "tasks": [
-    {
+  "success": true,
+  "data": {
+    "task": {
       "task_id": "task_d4c9cdf340c14a41a6c33f9310cd314c",
       "user_id": "u_001",
       "title": "交实验报告",
@@ -160,125 +70,298 @@ deadline
       "priority": "P1",
       "deadline": "2026-12-03T15:00:00+08:00",
       "estimated_minutes": 90,
-      "status": "completed",
+      "status": "pending",
       "created_at": "2026-12-02T13:14:27+00:00",
-      "completed_at": "2026-12-02T13:14:27+00:00"
-    }
-  ]
-}
-```
-
-无任务时返回 `{"ok": true, "status": "all", "count": 0, "tasks": []}`，**不是错误**。
-
-### 排序规则
-
-`P0` 优先 → `P1` → `P2`；同优先级按 `deadline` 升序（无截止时间排最后）；再按 `created_at` 倒序。
-
-### 失败返回
-
-`status` 传 `deleted` 之类的非法值：
-
-```text
-Error executing tool get_tasks: 1 validation error for get_tasksArguments
-status
-  Input should be 'pending', 'completed' or 'all' [type=literal_error, input_value='deleted', input_type=str]
-```
-
----
-
-## 3. `complete_task` —— 完成任务
-
-根据 `user_id` + `task_id` 定位任务，置为 `completed` 并记录 `completed_at`。
-
-### 参数 Schema
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "user_id": {
-      "type": "string",
-      "minLength": 1,
-      "description": "用户 ID"
-    },
-    "task_id": {
-      "type": "string",
-      "minLength": 1,
-      "description": "任务 ID"
+      "completed_at": null
     }
   },
-  "required": ["user_id", "task_id"]
+  "message": "任务创建成功",
+  "error_code": null
 }
 ```
 
-### 参数说明
-
-| 参数 | 类型 | 必填 | 约束 | 说明 |
-|---|---|---|---|---|
-| `user_id` | string | 是 | 非空 | 任务归属校验 |
-| `task_id` | string | 是 | 非空 | 任务 ID |
-
-### 成功返回
+失败（非法优先级）：
 
 ```json
-{
-  "ok": true,
-  "message": "任务已完成",
-  "task": {
-    "task_id": "task_d4c9cdf340c14a41a6c33f9310cd314c",
-    "user_id": "u_001",
-    "title": "交实验报告",
-    "description": "周三前交给老师",
-    "priority": "P1",
-    "deadline": "2026-12-03T15:00:00+08:00",
-    "estimated_minutes": 90,
-    "status": "completed",
-    "created_at": "2026-12-02T13:14:27+00:00",
-    "completed_at": "2026-12-02T13:14:27+00:00"
-  }
-}
+{"success":false,"data":null,"message":"priority; Input should be 'P0', 'P1' or 'P2'","error_code":"INVALID_ARGUMENT"}
 ```
 
-### 幂等语义
+## `get_tasks`
 
-同一任务重复调用**都返回成功**，但 `completed_at` 用 `COALESCE(completed_at, ?)` 保留**第一次**的时间，
-不会被后一次覆盖。已实测。
-
-### 失败返回
-
-任务不存在，或属于其他用户（两种情况返回同一句话，避免泄露"别人有这个任务"）：
-
-```text
-Error executing tool complete_task: 任务不存在，或者不属于该用户
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"status":{"type":"string","enum":["pending","completed","all"],"default":"all"}},"required":["user_id"],"type":"object"}
 ```
+
+成功：`data` 为 `{"status":"pending","count":1,"tasks":[...]}`；`count: 0` 是正常结果，不是错误。
+排序：`P0 → P1 → P2`，同优先级按 `deadline` 升序，再按创建时间倒序。
+
+## `complete_task`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"task_id":{"type":"string","minLength":1}},"required":["user_id","task_id"],"type":"object"}
+```
+
+- 幂等：重复调用都成功，`completed_at` 保留第一次的时间；
+- 任务不存在或不属于该用户：`NOT_FOUND`。
 
 ---
 
-## 参数约束与异常处理汇总
+# 二、长期记忆
 
-| 情况 | 处理方式 | 返回 |
-|---|---|---|
-| 未带 / 带错 API Key | 中间件拦截，不进入工具 | HTTP `401` `{"error":"unauthorized"}` |
-| 工具名不存在 | MCP 协议层处理 | JSON-RPC error |
-| 参数类型错、超出 enum、`estimated_minutes <= 0`、`title` 空白 | FastMCP + Pydantic 校验 | `isError: true` + 校验信息 |
-| `deadline` 非 ISO 8601 或无时区 | `TaskCreate` 校验器 | `isError: true` + 中文提示 |
-| 完成不存在的任务 / 别人的任务 | `rowcount == 0` 判断 | `isError: true` |
-| 查询结果为空 | 正常返回 | `count: 0`，不是错误 |
+## `save_memory`
 
-**设计原则**：参数问题在"进门"时用 Pydantic 挡住，业务问题在"干活"时抛 `ValueError`，
-两者都以 `isError: true` 返回给智能体，由大模型转成自然语言告诉用户。
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"content":{"type":"string","minLength":1,"maxLength":2000},"memory_type":{"type":"string","enum":["summary","semantic","preference","episodic"],"default":"episodic"},"importance":{"type":"number","minimum":0,"maximum":1,"default":0.5},"source":{"type":"string","maxLength":100,"default":"conversation"},"expires_at":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"description":"ISO 8601 带时区"}},"required":["user_id","content"],"type":"object"}
+```
 
-## 错误返回示例（完整 JSON-RPC 视角）
+成功（真实输出）：
 
 ```json
 {
-  "jsonrpc": "2.0",
-  "id": 3,
-  "result": {
-    "content": [
-      { "type": "text", "text": "Error executing tool complete_task: 任务不存在，或者不属于该用户" }
-    ],
-    "isError": true
-  }
+  "success": true,
+  "data": {
+    "memory": {
+      "memory_id": "mem_6afc233493db45f9a7431aa85c0e5897",
+      "user_id": "u_001",
+      "content": "用户正在准备计算机竞赛",
+      "memory_type": "episodic",
+      "importance": 0.8,
+      "source": "conversation",
+      "created_at": "2026-12-12T14:33:18+00:00",
+      "updated_at": "2026-12-12T14:33:18+00:00",
+      "expires_at": null
+    }
+  },
+  "message": "记忆已保存",
+  "error_code": null
 }
 ```
+
+> 约定：不要保存整段聊天原文，只保存**提炼后的单条明确内容**。
+
+## `search_memory`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"query":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null,"description":"关键词，空格分隔"},"memory_type":{"anyOf":[{"enum":["summary","semantic","preference","episodic"],"type":"string"},{"type":"null"}],"default":null},"limit":{"type":"integer","minimum":1,"maximum":50,"default":5}},"required":["user_id"],"type":"object"}
+```
+
+成功（真实输出）：
+
+```json
+{
+  "success": true,
+  "data": {
+    "count": 1,
+    "memories": [
+      {
+        "memory_id": "mem_6afc233493db45f9a7431aa85c0e5897",
+        "content": "用户正在准备计算机竞赛",
+        "memory_type": "episodic",
+        "importance": 0.8,
+        "source": "conversation",
+        "created_at": "2026-12-12T14:33:18+00:00",
+        "updated_at": "2026-12-12T14:33:18+00:00",
+        "expires_at": null,
+        "relevance": 1.0
+      }
+    ],
+    "retrieval": "keyword",
+    "query": "竞赛"
+  },
+  "message": "操作成功",
+  "error_code": null
+}
+```
+
+**能力边界（必须让 AgentArts 知道）**：
+- 当前是**关键词匹配**（`retrieval: "keyword"`），不是语义/向量检索；
+- 查不到 ≠ 用户没提过，不要据此断言；
+- `relevance` 是命中的关键词比例（0~1），无 `query` 时为 `null`；
+- 已过期的记忆不会返回。
+
+## `update_memory`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"memory_id":{"type":"string","minLength":1},"content":{"anyOf":[{"type":"string","maxLength":2000},{"type":"null"}],"default":null},"memory_type":{"anyOf":[{"enum":["summary","semantic","preference","episodic"],"type":"string"},{"type":"null"}],"default":null},"importance":{"anyOf":[{"type":"number","minimum":0,"maximum":1},{"type":"null"}],"default":null},"source":{"anyOf":[{"type":"string","maxLength":100},{"type":"null"}],"default":null},"expires_at":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null}},"required":["user_id","memory_id"],"type":"object"}
+```
+
+- **局部更新**：只改传入的字段，其余保留原值；
+- 一个字段都不传 → `INVALID_ARGUMENT`；
+- 不存在/不属于该用户 → `NOT_FOUND`。
+
+## `delete_memory`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"memory_id":{"type":"string","minLength":1}},"required":["user_id","memory_id"],"type":"object"}
+```
+
+成功：`data = {"memory_id":"mem_...","deleted":true}`；重复删除 → `NOT_FOUND`。
+
+---
+
+# 三、用户画像
+
+## `get_user_profile`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1}},"required":["user_id"],"type":"object"}
+```
+
+无画像时**不是错误**（真实输出）：
+
+```json
+{
+  "success": true,
+  "data": {
+    "exists": false,
+    "profile": {
+      "profile_id": null,
+      "user_id": "u_002",
+      "learning_work": null,
+      "interests": [],
+      "interaction_preferences": null,
+      "goals": null,
+      "last_source": null,
+      "created_at": null,
+      "updated_at": null
+    }
+  },
+  "message": "操作成功",
+  "error_code": null
+}
+```
+
+## `update_user_profile`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"learning_work":{"anyOf":[{"type":"string","maxLength":500},{"type":"null"}],"default":null},"interests":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}],"default":null,"description":"字符串数组，最多 20 项"},"interaction_preferences":{"anyOf":[{"type":"string","maxLength":500},{"type":"null"}],"default":null},"goals":{"anyOf":[{"type":"string","maxLength":500},{"type":"null"}],"default":null},"source":{"type":"string","maxLength":100,"default":"conversation"}},"required":["user_id"],"type":"object"}
+```
+
+成功（真实输出，只传了 interests）：
+
+```json
+{
+  "success": true,
+  "data": {
+    "exists": true,
+    "profile": {
+      "profile_id": "profile_5a147cf29d06440abeef7f6033589c1c",
+      "user_id": "u_001",
+      "learning_work": null,
+      "interests": ["编程", "桌宠"],
+      "interaction_preferences": null,
+      "goals": null,
+      "last_source": "conversation",
+      "created_at": "2026-12-12T14:33:18+00:00",
+      "updated_at": "2026-12-12T14:33:18+00:00"
+    }
+  },
+  "message": "画像已更新",
+  "error_code": null
+}
+```
+
+- **局部更新**：只传 `goals` 时，`interests` 等字段保持原值（已测试）；
+- `interests` 会去重、去空白，最多 20 项；
+- 每次成功更新都会刷新 `updated_at` 和 `last_source`。
+
+## `delete_user_profile`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1}},"required":["user_id"],"type":"object"}
+```
+
+仅当用户明确要求清除时调用；无画像 → `NOT_FOUND`。
+
+---
+
+# 四、情绪状态
+
+> 情绪是**短期状态**，不是人格标签，也不是医学诊断。
+
+## `save_emotion_state`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"emotion":{"type":"string","enum":["joy","sadness","anxiety","anger","tired","calm","uncertain"]},"intensity":{"anyOf":[{"type":"number","minimum":0,"maximum":1},{"type":"null"}],"default":null},"confidence":{"anyOf":[{"type":"number","minimum":0,"maximum":1},{"type":"null"}],"default":null},"user_need":{"anyOf":[{"type":"string","maxLength":200},{"type":"null"}],"default":null,"description":"emotional_support/problem_solving/listening/celebration"},"expires_at":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null}},"required":["user_id","emotion"],"type":"object"}
+```
+
+成功（真实输出）：
+
+```json
+{
+  "success": true,
+  "data": {
+    "emotion": {
+      "emotion_id": "emo_ab3a807dc0ef4812805ef0335c155473",
+      "user_id": "u_001",
+      "emotion": "tired",
+      "intensity": 0.6,
+      "confidence": 0.8,
+      "user_need": "emotional_support",
+      "created_at": "2026-12-12T14:33:18+00:00",
+      "expires_at": null
+    }
+  },
+  "message": "情绪状态已保存",
+  "error_code": null
+}
+```
+
+失败（用了中文而不是约定枚举）：
+
+```json
+{"success":false,"data":null,"message":"emotion; Input should be 'joy', 'sadness', 'anxiety', 'anger', 'tired', 'calm' or 'uncertain'","error_code":"INVALID_ARGUMENT"}
+```
+
+## `get_recent_emotion`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"limit":{"type":"integer","minimum":1,"maximum":20,"default":5}},"required":["user_id"],"type":"object"}
+```
+
+```json
+{
+  "success": true,
+  "data": {
+    "count": 1,
+    "emotions": [ { "emotion_id": "emo_...", "emotion": "tired", "intensity": 0.6, "confidence": 0.8, "user_need": "emotional_support", "created_at": "2026-12-12T14:33:18+00:00", "expires_at": null } ],
+    "current": { "emotion_id": "emo_...", "emotion": "tired" }
+  },
+  "message": "操作成功",
+  "error_code": null
+}
+```
+
+- 按时间倒序，`current` 直接取最近一条；
+- 不返回已过期记录；无记录时 `count: 0`、`current: null`，不是错误。
+
+## `clear_emotion_state`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1}},"required":["user_id"],"type":"object"}
+```
+
+成功：`data = {"user_id":"u_001","cleared":2}`；没有可清除记录 → `NOT_FOUND`。
+
+---
+
+# 五、参数约束与异常处理汇总
+
+| 情况 | 返回 |
+|---|---|
+| 未带 / 带错 API Key | HTTP `401 {"error":"unauthorized"}` |
+| 工具名不存在 | JSON-RPC error（MCP 协议层） |
+| 类型错误、超出 enum、数值越界、空 content/title | `success:false` + `INVALID_ARGUMENT` |
+| `deadline` / `expires_at` 非 ISO 8601 或缺时区 | `success:false` + `INVALID_ARGUMENT`，中文提示 |
+| 记录不存在或属于其他用户 | `success:false` + `NOT_FOUND`（两种情况不区分，避免泄露存在性） |
+| 查询结果为空 | `success:true`，`count: 0` |
+| 数据库/存储不可用 | `success:false` + `INTERNAL_ERROR`，不含堆栈、SQL、密钥 |
+
+## AgentArts 侧建议的调用顺序
+
+1. 新会话开始：`get_user_profile` + `get_recent_emotion`（了解用户，不必每次全量）
+2. 对话中判断值得记：`save_memory`（单条、明确）
+3. 需要回忆：`search_memory`（关键词）；查不到就正常对话，不要断言"你没说过"
+4. 用户明显表达偏好/目标：`update_user_profile`（只传变化字段）
+5. 情绪分析后：`save_emotion_state`；不要据此固化人格
+6. 用户要纠错/删除：`update_memory` / `delete_memory` / `delete_user_profile` / `clear_emotion_state`
