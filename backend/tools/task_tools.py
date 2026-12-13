@@ -1,7 +1,7 @@
-"""三个 MCP 工具注册。
+"""三个任务 MCP 工具。
 
-这一层只做两件事：把参数声明清楚（FastMCP 据此生成 tools/list 的 Schema），
-然后把请求转交给 services.task_service。业务和 SQL 都不写在这里。
+工具名与语义保持不变（add_task / get_tasks / complete_task），
+只是返回值统一成 {success, data, message, error_code}。
 """
 
 from typing import Annotated
@@ -11,6 +11,7 @@ from pydantic import Field
 
 from database.models import Priority, StatusFilter, TaskCreate
 from services import task_service
+from services.response import ok, safe
 
 
 def register_tools(mcp: FastMCP) -> None:
@@ -32,15 +33,23 @@ def register_tools(mcp: FastMCP) -> None:
         ] = None,
     ) -> dict:
         """创建任务。"""
-        payload = TaskCreate(
-            user_id=user_id,
-            title=title,
-            description=description,
-            priority=priority,
-            deadline=deadline,
-            estimated_minutes=estimated_minutes,
+        return safe(
+            lambda: ok(
+                {
+                    "task": task_service.add_task(
+                        TaskCreate(
+                            user_id=user_id,
+                            title=title,
+                            description=description,
+                            priority=priority,
+                            deadline=deadline,
+                            estimated_minutes=estimated_minutes,
+                        )
+                    )
+                },
+                "任务创建成功",
+            )
         )
-        return task_service.add_task(payload)
 
     @mcp.tool(
         name="get_tasks",
@@ -53,7 +62,7 @@ def register_tools(mcp: FastMCP) -> None:
         ] = "all",
     ) -> dict:
         """查询任务，只会返回该 user_id 自己的任务。"""
-        return task_service.get_tasks(user_id, status)
+        return safe(lambda: ok(task_service.get_tasks(user_id, status)))
 
     @mcp.tool(
         name="complete_task",
@@ -64,4 +73,9 @@ def register_tools(mcp: FastMCP) -> None:
         task_id: Annotated[str, Field(min_length=1, description="任务 ID")],
     ) -> dict:
         """完成任务。不能完成其他用户的任务。"""
-        return task_service.complete_task(user_id, task_id)
+        return safe(
+            lambda: ok(
+                {"task": task_service.complete_task(user_id, task_id)},
+                "任务已完成",
+            )
+        )
