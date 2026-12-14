@@ -47,13 +47,15 @@ pip install -r requirements.txt
 
 ## MCP 接入信息
 
+数据库初始化只创建表和索引，不会自动写入示例任务或用户画像。实际记录由 MCP 工具 `add_task`、`update_user_profile` 等写入；新数据库的云端任务清单和用户画像初始为空。
+
 | 项目 | 值 |
 |---|---|
 | 服务地址 | `http://<host>:<port>/mcp` |
 | 传输协议 | **Streamable HTTP** |
 | 入口路径 | `/mcp` |
 | 鉴权 | `Authorization: Bearer <MCP_API_KEY>` 或 `X-API-Key` |
-| 工具数量 | **16 个**（任务 3 + 记忆 4 + 画像 3 + 情绪 3） |
+| 工具数量 | **16 个**（任务 6 + 记忆 4 + 画像 3 + 情绪 3） |
 | 返回结构 | 统一 `{success, data, message, error_code}` |
 | 启停 | `python main.py` 启动，`Ctrl+C` 停止；数据已落盘 |
 
