@@ -237,6 +237,14 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(visible, "")
         self.assertEqual(pending, "")
 
+        # SSE may split even before the "mood:" prefix is complete.
+        visible, pending = split_stream_mood_fragment("另一段回答[")
+        self.assertEqual(visible, "另一段回答")
+        self.assertEqual(pending, "[")
+        visible, pending = split_stream_mood_fragment(pending + "[mood:calm]]")
+        self.assertEqual(visible, "")
+        self.assertEqual(pending, "")
+
     def test_plan_json_is_normalized_for_card_rendering(self):
         plan = {
             "plan_id": None,

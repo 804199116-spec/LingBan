@@ -44,17 +44,19 @@ def split_mood(text, fallback=None):
 
 
 def split_stream_mood_fragment(text):
-    """Hide a possibly fragmented trailing mood marker while streaming."""
+    """Hide any trailing prefix of a mood marker, including split opening brackets."""
     source = text if isinstance(text, str) else ""
-    pending = ""
-    start = source.lower().rfind("[[mood:")
-    if start >= 0:
-        tail = source[start:]
-        lowered = tail.lower()
-        if any(len(tail) < len(marker) and marker.startswith(lowered)
-               for marker in _MOOD_MARKERS):
-            pending = tail
-            source = source[:start]
+    lowered = source.lower()
+    pending_length = 0
+    for marker in _MOOD_MARKERS:
+        max_length = min(len(lowered), len(marker) - 1)
+        for length in range(max_length, 0, -1):
+            if lowered.endswith(marker[:length]):
+                pending_length = max(pending_length, length)
+                break
+    pending = source[-pending_length:] if pending_length else ""
+    if pending:
+        source = source[:-pending_length]
     clean, _ = split_mood(source)
     return clean, pending
 
