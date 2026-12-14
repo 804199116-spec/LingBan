@@ -1834,9 +1834,14 @@ class ChatWindow(QDialog):
         return time.strftime("%H:%M", now)
 
     def scroll_to_bottom(self):
-        QTimer.singleShot(0, lambda: self.scroll_area.verticalScrollBar().setValue(
-            self.scroll_area.verticalScrollBar().maximum()
-        ))
+        def apply_scroll():
+            bar = self.scroll_area.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+        # The scroll area's range can update after the first queued layout pass,
+        # especially when many bubbles are appended in one event-loop turn.
+        QTimer.singleShot(0, apply_scroll)
+        QTimer.singleShot(30, apply_scroll)
 
     def add_message(self, sender: str, text: str):
         bubble = MessageBubble(sender, text, self.get_time_text())
