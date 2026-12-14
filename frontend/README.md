@@ -84,6 +84,7 @@ Remove-Item Env:QT_QPA_PLATFORM
 ## 当前尚待完成
 
 - 计划卡片目前只做预览；后端尚未在主分支提供 create_plan / confirm_plan / batch_add_tasks，不能将预览任务伪装成已保存任务。
+- 计划卡片要求 AgentArts 最终回复输出约定的 JSON（message_type=plan + content，或直接的 plan 对象）；主分支的 agent/README 当前仍描述工作流输出 Markdown 预览，成员 A 需要统一实际输出协议，否则前端会按普通文本显示。
 - 成员 A 提供 AgentArts 的正式 endpoint、请求 JSON schema、鉴权配置和测试账号；SSE 事件格式已按其样例实现。
 - 与成员 C 的 MCP 服务进行真实端到端验证。
 - 在目标 Windows 设备上检查纸团实际效果并留存截图。
