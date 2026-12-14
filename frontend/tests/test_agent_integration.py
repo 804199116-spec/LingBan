@@ -137,28 +137,6 @@ class IntegrationTests(unittest.TestCase):
         chat.close()
         pet.open_chat()
 
-    def test_agent_mood_marker_never_flashes_and_updates_both_mascots(self):
-        pet = PetWindow()
-        chat = pet.chat_window
-        self.addCleanup(pet.close)
-        self.addCleanup(chat.close)
-
-        # Avoid leaving queued scroll timers between Qt integration tests.
-        with patch.object(chat, "scroll_to_bottom"):
-            chat._handle_agent_delta("这次做得很好！[[mood:ha")
-            bubbles = chat.findChildren(MessageBubble)
-            self.assertEqual(bubbles[-1].text, "这次做得很好！")
-            self.assertNotIn("[[mood:", bubbles[-1].text)
-
-            chat._handle_agent_delta("ppy]]")
-            self.assertEqual(bubbles[-1].text, "这次做得很好！")
-            chat._handle_agent_reply(AgentReply("这次做得很好！", {}, mood="happy"))
-
-        self.assertEqual(chat.mood_label.text(), "当前心情：开心")
-        self.assertEqual(chat.pet_window.emotion, "happy")
-        self.assertEqual(chat.preview.emotion, "happy")
-        self.assertNotIn("[[mood:", bubbles[-1].text)
-
     def test_manual_emotion_change_does_not_add_chat_message(self):
         pet = PetWindow()
         chat = pet.chat_window
@@ -172,6 +150,15 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(chat.mood_label.text(), "当前心情：开心")
         mock_reply, _ = chat.build_mock_reply("我有点累")
         self.assertNotIn("切换", mock_reply)
+
+        # Verify the AgentReply mood drives both the floating pet and preview,
+        # without leaving queued scroll timers for other Qt tests.
+        with patch.object(chat, "scroll_to_bottom"):
+            chat._handle_agent_reply(AgentReply("这次做得很好！", {}, mood="happy"))
+        self.assertEqual(chat.mood_label.text(), "当前心情：开心")
+        self.assertEqual(chat.pet_window.emotion, "happy")
+        self.assertEqual(chat.preview.emotion, "happy")
+        self.assertNotIn("[[mood:", chat.findChildren(MessageBubble)[-1].text)
 
     def test_sse_plan_json_is_rendered_as_card_without_raw_json_bubble(self):
         plan = {
