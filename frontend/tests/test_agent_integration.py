@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QDialog, QMessageBox
 
 from agent_client import AgentClient, AgentConfigurationError, AgentNetworkError, AgentReply, AgentTimeoutError
 from main import MessageBubble, PetWindow, PlanCardMessage, UserProfileDialog
@@ -166,6 +166,70 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(dialog.action, "read")
         self.assertEqual(dialog.values()["user_id"], "student_001")
         dialog.close()
+
+    def test_profile_dialog_local_preview_is_explicit_and_prefills_profile(self):
+        profile = {
+            "user_segment": "学生",
+            "role": "计算机专业学生",
+            "knowledge_level": "C++ 初学者",
+            "interests": ["编程", "人工智能"],
+            "interaction_preferences": "先讲思路，再给代码框架",
+        }
+        dialog = UserProfileDialog(
+            "student_001", profile=profile, local_preview=True
+        )
+        self.assertIn("本地预览", dialog.windowTitle())
+        self.assertEqual(dialog.segment_edit.currentText(), "学生")
+        self.assertEqual(dialog.role_edit.text(), "计算机专业学生")
+        self.assertEqual(dialog.knowledge_edit.text(), "C++ 初学者")
+        self.assertEqual(dialog.interests_edit.text(), "编程，人工智能")
+        self.assertEqual(
+            dialog.preferences_edit.text(), "先讲思路，再给代码框架"
+        )
+        self.assertEqual(dialog.read_button.text(), "查看本地画像")
+        self.assertEqual(dialog.findChildren(QLabel)[0].text().find("本地预览") >= 0, True)
+        dialog.close()
+
+    def test_local_profile_button_works_without_agentarts_and_keeps_data_in_memory(self):
+        clean_env = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith("AGENTARTS_")
+        }
+        with patch.dict(os.environ, clean_env, clear=True):
+            pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+        self.assertFalse(chat.agent_client.configured)
+        chat.agent_client.user_id = "preview_student_01"
+
+        def accept_local_dialog(dialog):
+            self.assertTrue(dialog.local_preview)
+            dialog.user_id_edit.setText("preview_student_02")
+            dialog.segment_edit.setCurrentText("学生")
+            dialog.role_edit.setText("计算机专业学生")
+            dialog.preferences_edit.setText("先讲思路，再给代码框架")
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(
+            UserProfileDialog, "exec", autospec=True, side_effect=accept_local_dialog
+        ), patch.object(QMessageBox, "information") as info, \
+             patch.object(chat, "send_message") as send:
+            chat.user_profile_button.click()
+
+        self.assertEqual(chat.agent_client.user_id, "preview_student_02")
+        self.assertEqual(
+            chat._local_profile_preview["preview_student_02"],
+            {
+                "user_segment": "学生",
+                "role": "计算机专业学生",
+                "interaction_preferences": "先讲思路，再给代码框架",
+            },
+        )
+        self.assertEqual(chat.user_id_label.text(), "当前用户：preview_student_02")
+        info.assert_called_once()
+        send.assert_not_called()
+        self.assertIsNone(chat._agent_thread)
 
     def test_switching_user_clears_old_chat_and_task_snapshot_before_profile_update(self):
         pet = PetWindow()
