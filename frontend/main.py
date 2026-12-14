@@ -33,10 +33,10 @@ from PySide6.QtWidgets import (
 )
 try:
     from .task_panel import TaskPanel
-    from .agent_client import AgentClient, AgentClientError, AgentProgress, AgentReply
+    from .agent_client import AgentClient, AgentClientError, AgentProgress, AgentReply, split_stream_mood_fragment
 except ImportError:  # 支持直接运行 python frontend/main.py
     from task_panel import TaskPanel
-    from agent_client import AgentClient, AgentClientError, AgentProgress, AgentReply
+    from agent_client import AgentClient, AgentClientError, AgentProgress, AgentReply, split_stream_mood_fragment
 
 
 logger = logging.getLogger(__name__)
@@ -913,6 +913,7 @@ class ChatWindow(QDialog):
         self._quit_after_reply = False
         self._stream_bubble = None
         self._stream_buffer = ""
+        self._stream_pending_mood = ""
         self.setWindowTitle("LingBan 灵伴")
 
         # 根据电脑屏幕自动计算窗口尺寸
@@ -1839,19 +1840,23 @@ class ChatWindow(QDialog):
         self._request_finished()
 
     def _handle_agent_delta(self, fragment):
+        combined = self._stream_pending_mood + fragment
+        visible, self._stream_pending_mood = split_stream_mood_fragment(combined)
+        if not visible:
+            return
         if self._stream_bubble is None:
-            self._stream_buffer += fragment
+            self._stream_buffer += visible
             candidate = self._stream_buffer.lstrip()
             if not candidate:
                 return
-            # Structured plan JSON is buffered until the final summary is parsed,
-            # so raw JSON never flashes in the chat transcript.
+            # Structured plan/task JSON is buffered until the final result is parsed,
+            # so raw JSON and mood markers never flash in the chat transcript.
             if candidate.startswith("{") or candidate.startswith(chr(96) * 3):
                 return
             self._stream_bubble = self.add_message("assistant", self._stream_buffer)
             self._stream_buffer = ""
         else:
-            self._stream_bubble.text += fragment
+            self._stream_bubble.text += visible
             self._stream_bubble.text_label.setText(self._stream_bubble.text)
             self.scroll_to_bottom()
 
@@ -1869,11 +1874,9 @@ class ChatWindow(QDialog):
                 self._stream_bubble = None
             self._stream_buffer = ""
             self.add_plan_message(reply.plan)
-            self.pet_window.set_emotion("normal")
-            self.preview.set_emotion("normal")
-            self.mood_label.setText("当前心情：平静")
+            self._apply_mascot_mood(reply.mood)
         else:
-            self._show_reply(reply.text, "normal")
+            self._show_reply(reply.text, reply.mood)
         if reply.tasks is not None:
             self.task_panel.apply_remote_tasks(reply.tasks)
         if reply.snapshot_warning:
@@ -1884,13 +1887,9 @@ class ChatWindow(QDialog):
         self.add_message("assistant", f"请求失败：{message}")
         self.status_label.setText("AgentArts 请求失败")
 
-    def _show_reply(self, reply, emotion):
-        if self._stream_bubble is None:
-            self.add_message("assistant", reply)
-        else:
-            self._stream_bubble.text = reply
-            self._stream_bubble.text_label.setText(reply)
-            self.scroll_to_bottom()
+    def _apply_mascot_mood(self, emotion):
+        if emotion not in ("calm", "normal", "happy", "excited"):
+            emotion = "normal"
         self.pet_window.set_emotion(emotion)
         self.preview.set_emotion(emotion)
         if emotion == "happy":
@@ -1905,12 +1904,22 @@ class ChatWindow(QDialog):
             "happy": "开心",
             "excited": "激动",
         }
-        self.mood_label.setText(f"当前心情：{mood_name.get(emotion, '平静')}")
+        self.mood_label.setText(f"当前心情：{mood_name[emotion]}")
+
+    def _show_reply(self, reply, emotion):
+        if self._stream_bubble is None:
+            self.add_message("assistant", reply)
+        else:
+            self._stream_bubble.text = reply
+            self._stream_bubble.text_label.setText(reply)
+            self.scroll_to_bottom()
+        self._apply_mascot_mood(emotion)
 
     def _request_finished(self):
         self._request_in_flight = False
         self._stream_bubble = None
         self._stream_buffer = ""
+        self._stream_pending_mood = ""
         self.input_edit.setEnabled(True)
         self.send_btn.setEnabled(True)
         self.send_btn.setText("发送")

@@ -174,6 +174,69 @@ class AgentClientTests(unittest.TestCase):
             {"query": "查询A12会议室在9:00到10:00的状态"},
         )
 
+    def test_plain_reply_mood_marker_is_hidden_and_extracted(self):
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            request_template={"message": "{message}"},
+            response_path="answer",
+        )
+        reply = client._normalize_response(
+            json.dumps({"answer": "太棒了，我们继续！[[mood:happy]]"})
+        )
+        self.assertEqual(reply.text, "太棒了，我们继续！")
+        self.assertEqual(reply.mood, "happy")
+
+    def test_task_result_json_mood_field_is_extracted(self):
+        task_result = {
+            "message_type": "task_result",
+            "assistant_text": "任务已更新。",
+            "mood": "excited",
+            "task_snapshot": {
+                "success": True,
+                "data": {"status": "all", "count": 0, "tasks": []},
+                "message": "操作成功",
+                "error_code": None,
+            },
+        }
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            request_template={"message": "{message}"},
+            response_path="answer",
+        )
+        reply = client._normalize_response(
+            json.dumps({"answer": json.dumps(task_result, ensure_ascii=False)}, ensure_ascii=False)
+        )
+        self.assertEqual(reply.text, "任务已更新。")
+        self.assertEqual(reply.mood, "excited")
+        self.assertEqual(reply.tasks, [])
+
+    def test_task_result_marker_is_removed_when_json_mood_is_missing(self):
+        task_result = {
+            "message_type": "task_result",
+            "assistant_text": "已帮你完成。[[mood:calm]]",
+            "task_snapshot": {
+                "success": True,
+                "data": {"status": "all", "count": 0, "tasks": []},
+                "message": "操作成功",
+                "error_code": None,
+            },
+        }
+        result = __import__("agent_client").parse_task_result_message(
+            json.dumps(task_result, ensure_ascii=False)
+        )
+        self.assertEqual(result["text"], "已帮你完成。")
+        self.assertEqual(result["mood"], "calm")
+
+    def test_stream_mood_marker_prefix_is_buffered_until_complete(self):
+        from agent_client import split_stream_mood_fragment
+
+        visible, pending = split_stream_mood_fragment("回答文本[[mood:ha")
+        self.assertEqual(visible, "回答文本")
+        self.assertEqual(pending, "[[mood:ha")
+        visible, pending = split_stream_mood_fragment(pending + "ppy]]")
+        self.assertEqual(visible, "")
+        self.assertEqual(pending, "")
+
     def test_plan_json_is_normalized_for_card_rendering(self):
         plan = {
             "plan_id": None,

@@ -13,8 +13,9 @@ from database.models import ProfileUpdate
 from services import response
 
 _COLUMNS = (
-    "profile_id, user_id, learning_work, interests, "
-    "interaction_preferences, goals, last_source, created_at, updated_at"
+    "profile_id, user_id, user_segment, role, knowledge_level, "
+    "learning_work, interests, interaction_preferences, goals, "
+    "last_source, created_at, updated_at"
 )
 
 
@@ -27,6 +28,9 @@ def _empty(user_id: str) -> dict:
     return {
         "profile_id": None,
         "user_id": user_id,
+        "user_segment": None,
+        "role": None,
+        "knowledge_level": None,
         "learning_work": None,
         "interests": [],
         "interaction_preferences": None,
@@ -88,13 +92,17 @@ def update(user_id: str, payload: ProfileUpdate, source: str = "conversation") -
             conn.execute(
                 """
                 INSERT INTO user_profiles (
-                    profile_id, user_id, learning_work, interests,
-                    interaction_preferences, goals, last_source, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    profile_id, user_id, user_segment, role, knowledge_level,
+                    learning_work, interests, interaction_preferences, goals,
+                    last_source, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     f"profile_{uuid.uuid4().hex}",
                     user_id,
+                    changes.get("user_segment"),
+                    changes.get("role"),
+                    changes.get("knowledge_level"),
                     changes.get("learning_work"),
                     json.dumps(changes["interests"], ensure_ascii=False)
                     if "interests" in changes

@@ -137,6 +137,26 @@ class IntegrationTests(unittest.TestCase):
         chat.close()
         pet.open_chat()
 
+    def test_agent_mood_marker_never_flashes_and_updates_both_mascots(self):
+        pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+
+        chat._handle_agent_delta("这次做得很好！[[mood:ha")
+        bubbles = chat.findChildren(MessageBubble)
+        self.assertEqual(bubbles[-1].text, "这次做得很好！")
+        self.assertNotIn("[[mood:", bubbles[-1].text)
+
+        chat._handle_agent_delta("ppy]]")
+        self.assertEqual(bubbles[-1].text, "这次做得很好！")
+        chat._handle_agent_reply(AgentReply("这次做得很好！", {}, mood="happy"))
+
+        self.assertEqual(chat.mood_label.text(), "当前心情：开心")
+        self.assertEqual(chat.pet_window.emotion, "happy")
+        self.assertEqual(chat.preview.emotion, "happy")
+        self.assertNotIn("[[mood:", bubbles[-1].text)
+
     def test_manual_emotion_change_does_not_add_chat_message(self):
         pet = PetWindow()
         chat = pet.chat_window

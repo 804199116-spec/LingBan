@@ -33,11 +33,21 @@ def register_tools(mcp: FastMCP) -> None:
         name="update_user_profile",
         description=(
             "更新用户画像，只提交需要修改的字段（局部更新）。"
-            "例如只传 interests，则 learning_work、goals 等保持原值。"
+            "支持 user_segment、role、knowledge_level、learning_work、interests、"
+            "interaction_preferences、goals。只记录用户明确提供的信息，不要猜测或编造。"
         ),
     )
     def update_user_profile(
         user_id: Annotated[str, Field(min_length=1, description="用户 ID")],
+        user_segment: Annotated[
+            str | None, Field(max_length=80, description="用户群体，例如学生、教师、职场人士；仅记录明确自述")
+        ] = None,
+        role: Annotated[
+            str | None, Field(max_length=120, description="具体身份或岗位，例如计算机专业学生")
+        ] = None,
+        knowledge_level: Annotated[
+            str | None, Field(max_length=160, description="相关领域知识水平，例如 C++ 初学者")
+        ] = None,
         learning_work: Annotated[
             str | None, Field(max_length=500, description="当前学习方向、项目目标")
         ] = None,
@@ -60,6 +70,9 @@ def register_tools(mcp: FastMCP) -> None:
                 profile_service.update(
                     user_id,
                     ProfileUpdate(
+                        user_segment=user_segment,
+                        role=role,
+                        knowledge_level=knowledge_level,
                         learning_work=learning_work,
                         interests=interests,
                         interaction_preferences=interaction_preferences,

@@ -13,8 +13,8 @@ SQLite 单文件数据库，不引入 ORM。所有 SQL 集中在 `backend/servic
 | 迁移方式 | 全部 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`，**幂等**，可反复执行 |
 | 目录创建 | `db.get_connection()` 自动 `mkdir -p data/` |
 
-> 阶段二的迁移就是"再执行一次 `init_db`"：已有的 `tasks` 表和数据完全不受影响，
-> 只会新增 `memories`、`user_profiles`、`emotion_states` 三张表。
+> 初始化脚本会幂等创建表，并为已有的 `user_profiles` 表补充 `user_segment`、`role`、`knowledge_level` 三列。
+> 迁移只增加字段，不覆盖已有画像、任务、记忆或情绪数据。
 
 ### 数据备份（零依赖）
 
@@ -61,6 +61,9 @@ cd backend
 |---|---|---|---|
 | `profile_id` | TEXT | 主键 | `profile_` + uuid |
 | `user_id` | TEXT | **UNIQUE** | 一个用户一份画像 |
+| `user_segment` | TEXT | 可空 | 用户群体，例如学生、教师、职场人士；仅记录明确自述 |
+| `role` | TEXT | 可空 | 具体身份或岗位 |
+| `knowledge_level` | TEXT | 可空 | 相关领域知识水平，例如 C++ 初学者 |
 | `learning_work` | TEXT | 可空 | 学习方向/项目目标 |
 | `interests` | TEXT | 可空 | **JSON 字符串数组**，最多 20 项 |
 | `interaction_preferences` | TEXT | 可空 | 例如"喜欢分步骤解释" |
