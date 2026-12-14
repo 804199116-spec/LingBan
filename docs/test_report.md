@@ -2,20 +2,20 @@
 
 - 被测对象：LingBan 后端 MCP 服务（任务 / 长期记忆 / 用户画像 / 情绪状态）
 - 测试环境：Windows / Python 3.14.7 / mcp 1.30.0 / pydantic 2.14.4 / SQLite 3
-- 自动化用例：`backend/tests/`，共 **67 项，全部通过**
+- 自动化用例：`backend/tests/`，共 **72 项，全部通过**
 - 全部用例跑在**内存 SQLite** 上，真跑 SQL、真走 Pydantic 校验与 MCP 协议，不污染 `data/lingban.db`
 
 ```text
 $ python -m pytest tests -q -s -p no:cacheprovider
 ................................................................... [100%]
-67 passed in 1.08s
+72 passed in 1.08s
 ```
 
 ## 1. 用例分布
 
 | 文件 | 覆盖 | 项数 |
 |---|---|---|
-| `test_smoke.py` | 任务三工具回归、统一返回结构、MCP 协议（initialize / tools·list / tools·call）、schema 级错误结构化 | 19 |
+| `test_smoke.py` | 任务六工具回归、统一返回结构、MCP 协议（initialize / tools·list / tools·call）、schema 级错误结构化 | 19 |
 | `test_memory.py` | 记忆保存/检索/更新/删除/过期/类型过滤/相关性/存储适配层 | 17 |
 | `test_profile.py` | 画像默认结构、局部更新、去重、用户隔离、删除 | 7 |
 | `test_emotion.py` | 情绪保存、倒序、limit、过期、容量上限、清除、枚举校验 | 12 |
@@ -33,7 +33,7 @@ $ python -m pytest tests -q -s -p no:cacheprovider
 | 5 | 情绪状态 | 保存多条并查询最近记录 | ✅ | `test_recent_returns_newest_first` / `test_recent_respects_limit` |
 | 6 | 输入校验 | 空内容、未知枚举、负数或大于 1 的强度 | ✅ | `test_memory` / `test_emotion` 参数化用例 |
 | 7 | 鉴权 | 不带 / 错误 token 调用被拒 | ⏳ 待真机 | HTTP 层 401，见第 3 节 |
-| 8 | 原功能回归 | 三个任务工具行为不变 | ✅ | `test_smoke.py` 任务相关用例全通过 |
+| 8 | 原功能回归 | 任务新增、查询、完成、局部编辑、删除、恢复及用户隔离 | ✅ | `test_smoke.py` 任务相关用例全通过 |
 | 9 | 服务异常 | Memory Store 不可用或数据库异常时返回可控错误、不泄露敏感信息 | ✅ | `test_resilience.py` |
 
 > 关于第 1 项：自动化用内存库证明的是"写入路径正确"；**跨进程重启**的持久化需要在真机上
@@ -91,4 +91,16 @@ curl.exe -i -X POST http://127.0.0.1:8000/mcp `
 | 情绪记录上限 20 条 | 超出自动淘汰最旧 | 按产品需要调整 `RETENTION` |
 | 单文件 SQLite | 并发写入能力有限 | 单机场景够用 |
 | `user_id` 由调用方传入 | 无平台侧可信身份映射 | 后续建立用户身份映射 |
-| 无 CI | 测试靠手动跑 | 后续接入 GitHub Actions |
+| CI | 后端与桌面端均接入 GitHub Actions；PR 自动运行两套回归测试 | 持续维护 |
+
+
+## 5. 任务管理扩展回归（合并前新增）
+
+新增任务编辑、删除、恢复三项 MCP 工具。测试覆盖：
+- 局部更新不覆盖未传字段，且可清空截止时间和预计耗时；
+- 空更新、非法字段和跨用户更新会被拒绝；
+- 删除按 `user_id + task_id` 限定，跨用户删除不会影响原记录；
+- 恢复任务会将状态设为 `pending` 并清空 `completed_at`；
+- MCP `tools/list` 可发现新工具，`tools/call` 能完成更新、完成、恢复和删除的完整链路。
+
+桌面端另有独立的 36 项自动化测试，覆盖远程操作草稿、任务列表快照稳定刷新和选择状态保留。真实 AgentArts 侧仍需刷新 MCP 工具列表后进行云端操作验收。

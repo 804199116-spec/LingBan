@@ -10,7 +10,7 @@
 | 服务地址 | `http://<host>:<port>/mcp` |
 | 传输协议 | Streamable HTTP |
 | 鉴权 | `Authorization: Bearer <MCP_API_KEY>`（或 `X-API-Key`） |
-| 工具数量 | **13 个**：任务 3 + 记忆 4 + 画像 3 + 情绪 3 |
+| 工具数量 | **16 个**：任务 6 + 记忆 4 + 画像 3 + 情绪 3 |
 | 调用方 | AgentArts 智能体（业务逻辑由它决定何时调用） |
 
 ## 统一返回结构
@@ -41,7 +41,7 @@
 
 | 分组 | 工具 | 用途 |
 |---|---|---|
-| 任务 | `add_task` / `get_tasks` / `complete_task` | 第一阶段能力，**名称和行为保持不变** |
+| 任务 | `add_task` / `get_tasks` / `complete_task` / `update_task` / `delete_task` / `restore_task` | 任务新增、查询、完成、局部编辑、删除、恢复 |
 | 记忆 | `save_memory` / `search_memory` / `update_memory` / `delete_memory` | 跨会话保存与检索长期记忆 |
 | 画像 | `get_user_profile` / `update_user_profile` / `delete_user_profile` | 相对稳定的用户偏好、目标 |
 | 情绪 | `save_emotion_state` / `get_recent_emotion` / `clear_emotion_state` | 短期情绪状态 |
@@ -103,6 +103,33 @@
 
 - 幂等：重复调用都成功，`completed_at` 保留第一次的时间；
 - 任务不存在或不属于该用户：`NOT_FOUND`。
+
+## `update_task`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"task_id":{"type":"string","minLength":1},"changes":{"type":"object","additionalProperties":{"anyOf":[{"type":"string"},{"type":"integer"},{"type":"null"}]}}},"required":["user_id","task_id","changes"],"type":"object"}
+```
+
+- 仅更新 `changes` 中显式提供的字段：`title`、`description`、`priority`、`deadline`、`estimated_minutes`；
+- `deadline: null` 和 `estimated_minutes: null` 表示清空；`description: null` 表示清空为字符串；
+- `title` 不能为空，`priority` 只能是 P0/P1/P2；未知字段、空 changes 均返回 `INVALID_ARGUMENT`；
+- 任务不存在或不属于该用户：`NOT_FOUND`。
+
+## `delete_task`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"task_id":{"type":"string","minLength":1}},"required":["user_id","task_id"],"type":"object"}
+```
+
+永久删除当前用户的指定任务，成功返回 `data = {"task_id":"task_...","deleted":true}`。删除不可撤销，桌面端必须先二次确认。
+
+## `restore_task`
+
+```json
+{"properties":{"user_id":{"type":"string","minLength":1},"task_id":{"type":"string","minLength":1}},"required":["user_id","task_id"],"type":"object"}
+```
+
+将任务恢复为 `pending`，同时清空 `completed_at`；重复调用幂等。任务不存在或不属于该用户：`NOT_FOUND`。
 
 ---
 

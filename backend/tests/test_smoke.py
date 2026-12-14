@@ -10,7 +10,7 @@ import json
 import pytest
 
 import services.task_service as task_service
-from database.models import TaskCreate
+from database.models import TaskCreate, TaskUpdate
 
 # ---------------------------------------------------------------- 工具函数
 
@@ -67,13 +67,54 @@ def test_user_isolation(conn):
 
 def test_complete_task_is_idempotent(conn):
     task_id = task_service.add_task(make_payload())["task_id"]
-
     first = task_service.complete_task("u_001", task_id)
     second = task_service.complete_task("u_001", task_id)
-
     assert first["status"] == "completed"
     assert second["status"] == "completed"
     assert first["completed_at"] == second["completed_at"]
+
+
+def test_update_task_is_partial_and_can_clear_optional_fields(conn):
+    task_id = task_service.add_task(make_payload(
+        deadline="2026-12-15T15:00:00+08:00", estimated_minutes=45
+    ))["task_id"]
+    updated = task_service.update_task(
+        "u_001", task_id,
+        TaskUpdate(title="更新后的标题", deadline=None, estimated_minutes=None),
+    )
+    assert updated["title"] == "更新后的标题"
+    assert updated["priority"] == "P1"
+    assert updated["description"] == "周三之前交给老师"
+    assert updated["deadline"] is None
+    assert updated["estimated_minutes"] is None
+
+
+def test_update_task_rejects_empty_changes_and_other_users(conn):
+    task_id = task_service.add_task(make_payload())["task_id"]
+    with pytest.raises(ValueError):
+        task_service.update_task("u_001", task_id, TaskUpdate())
+    with pytest.raises(Exception):
+        task_service.update_task("u_002", task_id, TaskUpdate(title="越权修改"))
+    assert task_service.get_tasks("u_001")["tasks"][0]["title"] == "交实验报告"
+
+
+def test_delete_task_is_user_scoped(conn):
+    task_id = task_service.add_task(make_payload())["task_id"]
+    with pytest.raises(Exception):
+        task_service.delete_task("u_002", task_id)
+    assert task_service.get_tasks("u_001")["count"] == 1
+    assert task_service.delete_task("u_001", task_id) == {
+        "task_id": task_id, "deleted": True
+    }
+    assert task_service.get_tasks("u_001")["count"] == 0
+
+
+def test_restore_task_reopens_completed_task(conn):
+    task_id = task_service.add_task(make_payload())["task_id"]
+    task_service.complete_task("u_001", task_id)
+    restored = task_service.restore_task("u_001", task_id)
+    assert restored["status"] == "pending"
+    assert restored["completed_at"] is None
 
 
 # ---------------------------------------------------------------- 参数校验
@@ -154,6 +195,9 @@ EXPECTED_TOOLS = {
     "add_task",
     "get_tasks",
     "complete_task",
+    "update_task",
+    "delete_task",
+    "restore_task",
     # 记忆
     "save_memory",
     "search_memory",
@@ -208,6 +252,44 @@ def test_mcp_initialize_and_tools_list(conn):
     payload = json.loads(call_result.content[0].text)
     assert payload["success"] is True
     assert payload["data"]["task"]["status"] == "pending"
+
+
+def test_mcp_task_mutation_tools_work(conn):
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from server.mcp_server import mcp
+
+    async def scenario():
+        async with create_connected_server_and_client_session(mcp._mcp_server) as session:
+            await session.initialize()
+            created = await session.call_tool(
+                "add_task", {"user_id": "u_001", "title": "MCP 更新测试"}
+            )
+            task_id = json.loads(created.content[0].text)["data"]["task"]["task_id"]
+            updated = await session.call_tool(
+                "update_task",
+                {"user_id": "u_001", "task_id": task_id,
+                 "changes": {"title": "MCP 更新后"}},
+            )
+            completed = await session.call_tool(
+                "complete_task", {"user_id": "u_001", "task_id": task_id}
+            )
+            restored = await session.call_tool(
+                "restore_task", {"user_id": "u_001", "task_id": task_id}
+            )
+            deleted = await session.call_tool(
+                "delete_task", {"user_id": "u_001", "task_id": task_id}
+            )
+            return updated, completed, restored, deleted
+
+    updated, completed, restored, deleted = asyncio.run(scenario())
+    results = [json.loads(item.content[0].text) for item in
+               (updated, completed, restored, deleted)]
+    assert all(item["success"] for item in results)
+    assert results[0]["data"]["task"]["title"] == "MCP 更新后"
+    assert results[1]["data"]["task"]["status"] == "completed"
+    assert results[2]["data"]["task"]["status"] == "pending"
+    assert results[2]["data"]["task"]["completed_at"] is None
+    assert results[3]["data"]["deleted"] is True
 
 
 def test_mcp_schema_level_error_is_structured(conn):

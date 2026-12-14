@@ -1,59 +1,92 @@
 # LingBan 灵伴
 
-一个"会记事"的桌面宠物：用自然语言把待办交给它，它帮你记进数据库，在合适的时候提醒你，
-并且能记住你的偏好和最近的情绪。
+一个“会记事”的桌面宠物：用自然语言管理待办，连接 AgentArts 与 MCP 后端，并保存用户记忆、画像和短期情绪状态。
 
-> 当前进度：**第二阶段（长期记忆 / 用户画像 / 情绪状态）后端已完成**，
-> 13 个 MCP 工具全部可用，67 项自动化测试通过。
+> 当前集成状态：成员 C 的第二阶段后端能力已保留；成员 B 的 PySide6 桌面端与任务管理界面已集成。后端提供 16 个 MCP 工具，后端 72 项、桌面端 36 项自动化测试分别由 GitHub Actions 验证。
 
-## 三个部分
+## 项目分工
 
-| 目录 | 负责人 | 内容 | 状态 |
-|---|---|---|---|
-| `agent/` | 成员 A | 华为云 AgentArts 智能体：系统提示词、工作流、工具调用配置 | 进行中 |
-| `frontend/` | 成员 B | PySide6 桌宠窗口、聊天界面、任务面板 | 进行中 |
-| `backend/` | 成员 C | MCP Server + SQLite：任务、记忆、画像、情绪 | **阶段二完成** |
-| `docs/` | 全员 | 接口文档、数据库说明、架构、测试报告、启动手册 | 随代码更新 |
+| 目录 | 负责人 | 内容 |
+|---|---|---|
+| `agent/` | 成员 A | 华为云 AgentArts 主智能体、工作流、工具调用配置与输出协议 |
+| `frontend/` | 成员 B | PySide6 桌宠、聊天窗口、任务管理中心、AgentArts HTTP/SSE 适配 |
+| `backend/` | 成员 C | MCP Server、SQLite、任务/记忆/画像/情绪服务、鉴权和用户隔离 |
+| `docs/` | 全员 | API 契约、架构、数据库、测试报告、启动与联调手册 |
 
-## 后端能力（13 个 MCP 工具）
+## 后端 MCP 能力（16 个工具）
 
 | 分组 | 工具 |
 |---|---|
-| 任务 | `add_task` / `get_tasks` / `complete_task` |
+| 任务 | `add_task` / `get_tasks` / `complete_task` / `update_task` / `delete_task` / `restore_task` |
 | 长期记忆 | `save_memory` / `search_memory` / `update_memory` / `delete_memory` |
 | 用户画像 | `get_user_profile` / `update_user_profile` / `delete_user_profile` |
 | 情绪状态 | `save_emotion_state` / `get_recent_emotion` / `clear_emotion_state` |
 
-所有工具返回统一结构：`{success, data, message, error_code}`。
+所有工具返回统一结构：`{success, data, message, error_code}`。任务编辑为局部更新；删除是永久删除；恢复会将已完成任务重新设为待完成。所有操作均按 `user_id` 做数据隔离。
 
-## 快速开始
+## 桌面端能力
+
+- 纸团桌宠、悬浮窗、聊天窗口和四种手动心情状态。
+- 任务管理中心：完整清单、状态筛选、优先级、截止时间、预计耗时。
+- 远程任务操作：新增、查询、完成、编辑、删除、恢复；编辑/删除/恢复通过 AgentArts 调用对应 MCP 工具。
+- 左侧任务概览对相同快照不重复重建，保留选中任务与侧栏滚动位置，避免刷新闪跳。
+- AgentArts 支持普通 JSON/文本和 SSE 流式响应；任务面板只接受完整的 `get_tasks(status='all')` 快照。
+
+### 桌面端启动（Windows PowerShell）
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install PySide6
+.\.venv\Scripts\python.exe -m frontend.main
+```
+
+AgentArts 配置见 [frontend/.env.example](frontend/.env.example) 和 [frontend/README.md](frontend/README.md)。不要把 API Key 写入代码、截图或提交记录。
+
+## 后端启动（Windows PowerShell）
 
 ```powershell
 cd backend
 .\.venv\Scripts\activate
 pip install -r requirements.txt
-python -m database.init_db          # 建库/迁移（幂等）
-python main.py                      # 启动 MCP 服务，默认 http://127.0.0.1:8000/mcp
+python -m database.init_db
+python main.py
 ```
 
-详细步骤、环境变量、MCP 接入方式见 [backend/README.md](backend/README.md)；
-每天怎么启动、怎么联调见 [docs/启动与联调手册.md](docs/启动与联调手册.md)。
+默认 MCP 入口：`http://127.0.0.1:8000/mcp`。详细配置见 [backend/README.md](backend/README.md) 与 [docs/启动与联调手册.md](docs/启动与联调手册.md)。
 
-## 文档
+## 自动化测试
+
+桌面端：
+
+```powershell
+$env:QT_QPA_PLATFORM = 'offscreen'
+Push-Location frontend
+python -m unittest discover -s tests -v
+Pop-Location
+Remove-Item Env:QT_QPA_PLATFORM
+```
+
+后端：
+
+```powershell
+cd backend
+python -m pytest tests -q -s -p no:cacheprovider
+```
+
+GitHub Actions 分别运行前端与后端回归。测试结果以 PR 对应 commit 的 checks 为准。
+
+## 关键文档
 
 | 文档 | 说明 |
 |---|---|
-| [docs/启动与联调手册.md](docs/启动与联调手册.md) | 每天怎么启动、怎么验证连通、故障排查 |
-| [backend/README.md](backend/README.md) | 环境变量、MCP 接入信息、目录结构、常见问题 |
-| [docs/api_contract.md](docs/api_contract.md) | 13 个工具的接口契约、统一返回结构、示例 |
-| [docs/database.md](docs/database.md) | 四张表结构、索引、隔离实现、迁移与备份 |
-| [docs/architecture.md](docs/architecture.md) | 整体架构与数据流 |
-| [docs/test_report.md](docs/test_report.md) | 67 项测试结果与九项验收对照 |
+| [docs/api_contract.md](docs/api_contract.md) | 16 个 MCP 工具的参数、返回结构与错误约定 |
+| [docs/architecture.md](docs/architecture.md) | 前端、AgentArts、MCP 后端和数据库的数据流 |
+| [docs/database.md](docs/database.md) | SQLite 表结构、索引、用户隔离与迁移 |
+| [docs/test_report.md](docs/test_report.md) | 后端自动化测试和验收记录 |
+| [backend/README.md](backend/README.md) | 后端环境、配置、启动和测试 |
+| [frontend/README.md](frontend/README.md) | 桌面端配置、运行、任务操作与验收边界 |
+| [agent/README.md](agent/README.md) | AgentArts 配置、MCP 工具绑定和跨端输出协议 |
 
-## 技术栈
+## 集成边界
 
-- Python 3.11+（开发环境 3.14.7）
-- 官方 MCP Python SDK（`mcp` 1.30.0），**Streamable HTTP** 传输
-- SQLite（标准库 `sqlite3`，不引 ORM、不引额外依赖）
-- Pydantic v2 参数校验 + pydantic-settings 配置管理
-- uvicorn + Starlette 承载 HTTP 服务与 API Key 鉴权中间件
+GitHub 合并只能更新仓库代码，不能自动修改华为云 AgentArts 控制台中的已部署智能体。后端部署更新后，成员 A 仍需刷新/重新绑定 MCP 工具列表，确认 `update_task`、`delete_task`、`restore_task` 可见，并按 `agent/README.md` 的 task_result 协议返回完整任务快照。
