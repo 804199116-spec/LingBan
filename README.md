@@ -2,7 +2,7 @@
 
 一个“会记事”的桌面宠物：用自然语言管理待办，连接 AgentArts 与 MCP 后端，并保存用户记忆、画像和短期情绪状态。
 
-> 当前集成状态：成员 C 的第二阶段后端能力已保留；成员 B 的 PySide6 桌面端与任务管理界面已集成。后端提供 16 个 MCP 工具，后端 72 项、桌面端 36 项自动化测试分别由 GitHub Actions 验证。
+> 当前集成状态：成员 C 的第二阶段后端能力已保留；成员 B 的 PySide6 桌面端与任务管理界面已集成。后端提供 16 个 MCP 工具，后端 74 项、桌面端 41 项自动化测试分别由 GitHub Actions 验证。
 
 ## 项目分工
 
@@ -26,10 +26,11 @@
 
 ## 桌面端能力
 
-- 纸团桌宠、悬浮窗、聊天窗口和四种手动心情状态。
+- 纸团桌宠、悬浮窗、聊天窗口和四种手动心情状态；AgentArts 回复可通过 mood 协议自动切换表情。
 - 任务管理中心：完整清单、状态筛选、优先级、截止时间、预计耗时。
 - 远程任务操作：新增、查询、完成、编辑、删除、恢复；编辑/删除/恢复通过 AgentArts 调用对应 MCP 工具。
 - 左侧任务概览对相同快照不重复重建，保留选中任务与侧栏滚动位置，避免刷新闪跳。
+- 画像按稳定 user_id 独立保存，支持用户群体、具体身份和领域知识水平，供 AgentArts 个性化回答。
 - AgentArts 支持普通 JSON/文本和 SSE 流式响应；任务面板只接受完整的 `get_tasks(status='all')` 快照。
 
 ### 桌面端启动（Windows PowerShell）
@@ -86,6 +87,7 @@ GitHub Actions 分别运行前端与后端回归。测试结果以 PR 对应 com
 | [backend/README.md](backend/README.md) | 后端环境、配置、启动和测试 |
 | [frontend/README.md](frontend/README.md) | 桌面端配置、运行、任务操作与验收边界 |
 | [agent/README.md](agent/README.md) | AgentArts 配置、MCP 工具绑定和跨端输出协议 |
+| [agent/个性化画像与情绪表情协议.md](agent/个性化画像与情绪表情协议.md) | AgentArts 用户画像读取、个性化回答、mood 输出和云端验收说明 |
 
 ## 集成边界
 
