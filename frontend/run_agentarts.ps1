@@ -1,4 +1,8 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param(
+    [switch]$SkipTests
+)
+
+$ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $repoRoot ".venv\Scripts\python.exe"
@@ -13,20 +17,25 @@ Get-ChildItem Env: | Where-Object { $_.Name -like "AGENTARTS_*" } | ForEach-Obje
     Remove-Item ("Env:" + $_.Name) -ErrorAction SilentlyContinue
 }
 
-# Run the frontend regression suite before opening the live application.
-$env:QT_QPA_PLATFORM = "offscreen"
-$testExit = 1
-Push-Location $frontendDir
-try {
-    & $python -m unittest discover -s tests -v
-    $testExit = $LASTEXITCODE
+if ($SkipTests) {
+    Write-Host "已按要求跳过本地回归测试（仅用于演示启动）；GitHub Actions 仍会执行完整测试。" -ForegroundColor Yellow
 }
-finally {
-    Pop-Location
-    Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
-}
-if ($testExit -ne 0) {
-    throw "前端回归测试未通过，已停止启动。请先处理测试错误。"
+else {
+    # Run the frontend regression suite before opening the live application.
+    $env:QT_QPA_PLATFORM = "offscreen"
+    $testExit = 1
+    Push-Location $frontendDir
+    try {
+        & $python -m unittest discover -s tests -v
+        $testExit = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+        Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+    }
+    if ($testExit -ne 0) {
+        throw "前端回归测试未通过，已停止启动。请先处理测试错误。"
+    }
 }
 
 # Use the verified LingBan Runtime contract; identity travels in the gateway header.
