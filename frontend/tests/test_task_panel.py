@@ -100,6 +100,10 @@ class TaskPanelTests(unittest.TestCase):
         panel.apply_remote_tasks([])
         self.assertEqual(changes, [1, 1, 0])
         self.assertTrue(panel.has_snapshot)
+        panel.clear_remote_snapshot()
+        self.assertFalse(panel.has_snapshot)
+        self.assertEqual(panel.get_tasks(), [])
+        self.assertIn("等待当前用户", panel.footer.text())
         self.assertFalse(self.file.exists())
 
     def test_independent_instances_preserve_each_others_additions(self):

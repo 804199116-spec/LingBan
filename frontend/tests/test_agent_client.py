@@ -171,8 +171,30 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(headers["x-hw-agentgateway-user-id"], "lingban-member-b-test")
         self.assertEqual(
             json.loads(opener.request.data.decode("utf-8")),
-            {"query": "查询A12会议室在9:00到10:00的状态"},
+            {"query": "查询A12会议室在9:00到10:00的状态", "user_id": "lingban-member-b-test"},
         )
+
+    def test_switch_user_rotates_session_and_binds_new_identity(self):
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            user_id="student_001",
+            session_id="old-session",
+            request_template={"query": "{message}"},
+        )
+        old_session = client.session_id
+        self.assertTrue(client.switch_user("worker_001"))
+        self.assertEqual(client.user_id, "worker_001")
+        self.assertNotEqual(client.session_id, old_session)
+        self.assertFalse(client.switch_user("worker_001"))
+        with self.assertRaises(AgentConfigurationError):
+            client.switch_user("invalid user id")
+
+        request, _ = client._build_request("你好")
+        self.assertEqual(
+            json.loads(request.data.decode("utf-8")),
+            {"query": "你好", "user_id": "worker_001"},
+        )
+        self.assertEqual(request.get_header("X-hw-agentgateway-user-id"), "worker_001")
 
     def test_plain_reply_mood_marker_is_hidden_and_extracted(self):
         client = AgentClient(
@@ -209,6 +231,24 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(reply.text, "任务已更新。")
         self.assertEqual(reply.mood, "excited")
         self.assertEqual(reply.tasks, [])
+
+    def test_task_result_accepts_bom_and_fenced_json(self):
+        task_result = {
+            "message_type": "task_result",
+            "assistant_text": "已读取当前画像并返回任务清单。",
+            "mood": "happy",
+            "task_snapshot": {
+                "success": True,
+                "data": {"status": "all", "count": 0, "tasks": []},
+                "message": "操作成功",
+                "error_code": None,
+            },
+        }
+        source = "\\ufeff" + "```json\\n" + json.dumps(task_result, ensure_ascii=False) + "\\n```"
+        result = __import__("agent_client").parse_task_result_message(source)
+        self.assertEqual(result["text"], "已读取当前画像并返回任务清单。")
+        self.assertEqual(result["mood"], "happy")
+        self.assertEqual(result["tasks"], [])
 
     def test_task_result_marker_is_removed_when_json_mood_is_missing(self):
         task_result = {

@@ -2,6 +2,7 @@ import sys
 import math
 import time
 import html
+import json
 import logging
 
 from PySide6.QtCore import Qt, QRectF, QPointF, QTimer, QThread, QSignalBlocker, Signal
@@ -24,6 +25,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QComboBox,
+    QFormLayout,
     QMenu,
     QFrame,
     QListWidget,
@@ -891,6 +894,110 @@ class MascotWidget(QWidget):
         painter.end()
 
 
+class UserProfileDialog(QDialog):
+    """Collect an explicit profile and a stable user ID for AgentArts/MCP."""
+
+    def __init__(self, user_id="", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("用户画像与用户切换")
+        self.setMinimumWidth(520)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        intro = QLabel(
+            "不同用户请使用不同的稳定 ID。只填写需要新增或修改的画像字段；"
+            "留空字段不会覆盖已有资料。"
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        form = QFormLayout()
+        self.user_id_edit = QLineEdit(user_id)
+        self.user_id_edit.setMaxLength(128)
+        self.user_id_edit.setPlaceholderText("例如 student_001 / worker_001")
+        form.addRow("稳定用户 ID", self.user_id_edit)
+
+        self.segment_edit = QComboBox()
+        self.segment_edit.setEditable(True)
+        self.segment_edit.addItems(["学生", "教师", "职场人士", "研究人员", "普通用户", "其他"])
+        self.segment_edit.setCurrentIndex(-1)
+        self.segment_edit.setCurrentText("")
+        form.addRow("用户群体", self.segment_edit)
+
+        self.role_edit = QLineEdit()
+        self.role_edit.setMaxLength(120)
+        self.role_edit.setPlaceholderText("例如：计算机专业学生 / 产品经理")
+        form.addRow("具体身份 / 岗位", self.role_edit)
+
+        self.knowledge_edit = QLineEdit()
+        self.knowledge_edit.setMaxLength(160)
+        self.knowledge_edit.setPlaceholderText("例如：C++ 初学者 / 熟悉项目管理")
+        form.addRow("知识水平", self.knowledge_edit)
+
+        self.learning_work_edit = QLineEdit()
+        self.learning_work_edit.setMaxLength(500)
+        self.learning_work_edit.setPlaceholderText("当前学习方向或工作项目")
+        form.addRow("学习 / 工作内容", self.learning_work_edit)
+
+        self.interests_edit = QLineEdit()
+        self.interests_edit.setPlaceholderText("多个兴趣用中文逗号分隔")
+        form.addRow("兴趣", self.interests_edit)
+
+        self.preferences_edit = QLineEdit()
+        self.preferences_edit.setMaxLength(500)
+        self.preferences_edit.setPlaceholderText("例如：先讲思路，再给代码框架")
+        form.addRow("回答偏好", self.preferences_edit)
+
+        self.goals_edit = QLineEdit()
+        self.goals_edit.setMaxLength(500)
+        self.goals_edit.setPlaceholderText("当前目标")
+        form.addRow("当前目标", self.goals_edit)
+        layout.addLayout(form)
+
+        note = QLabel(
+            "保存画像需要 AgentArts 调用 update_user_profile；切换用户会开启新会话，"
+            "并清除当前窗口的聊天记录和旧用户任务快照。用户 ID 是数据分区标识，"
+            "不是登录认证；正式多人使用仍需可信登录 / 网关身份校验。"
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #81749D; font-size: 12px;")
+        layout.addWidget(note)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = QPushButton("取消")
+        cancel.setObjectName("SoftButton")
+        save = QPushButton("保存并应用")
+        cancel.clicked.connect(self.reject)
+        save.clicked.connect(self.accept)
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+        layout.addLayout(buttons)
+
+    def values(self):
+        interests_text = (
+            self.interests_edit.text()
+            .replace("，", ",")
+            .replace("、", ",")
+            .replace("；", ",")
+            .replace(";", ",")
+        )
+        profile = {}
+        fields = {
+            "user_segment": self.segment_edit.currentText().strip(),
+            "role": self.role_edit.text().strip(),
+            "knowledge_level": self.knowledge_edit.text().strip(),
+            "learning_work": self.learning_work_edit.text().strip(),
+            "interaction_preferences": self.preferences_edit.text().strip(),
+            "goals": self.goals_edit.text().strip(),
+        }
+        profile.update({key: value for key, value in fields.items() if value})
+        interests = [item.strip() for item in interests_text.split(",") if item.strip()]
+        if interests:
+            profile["interests"] = list(dict.fromkeys(interests))[:20]
+        return {"user_id": self.user_id_edit.text().strip(), "profile": profile}
+
+
 # ==========================================
 # 更大的聊天窗口
 # ==========================================
@@ -1060,8 +1167,20 @@ class ChatWindow(QDialog):
             font-size: 13px;
         """)
 
+        self.user_id_label = QLabel(
+            f"当前用户：{self.agent_client.user_id or '未设置'}"
+        )
+        self.user_id_label.setStyleSheet("color: #75679A; font-size: 12px;")
+        self.user_id_label.setToolTip("当前 AgentArts / MCP 使用的稳定用户 ID")
+
+        self.user_profile_button = QPushButton("用户画像 / 切换用户")
+        self.user_profile_button.setObjectName("SoftButton")
+        self.user_profile_button.clicked.connect(self.open_user_profile_dialog)
+
         header_layout.addLayout(title_box)
         header_layout.addStretch()
+        header_layout.addWidget(self.user_id_label)
+        header_layout.addWidget(self.user_profile_button)
         header_layout.addWidget(self.status_label)
 
         root.addWidget(header)
@@ -1589,6 +1708,84 @@ class ChatWindow(QDialog):
             self.open_task_panel
         )
 
+    def open_user_profile_dialog(self):
+        if not self.agent_client.configured:
+            QMessageBox.information(
+                self, "需要 AgentArts",
+                "用户画像需要真实 AgentArts 和 MCP 服务。当前本地演示模式不会保存云端画像。"
+            )
+            return
+        if self._request_in_flight:
+            QMessageBox.information(
+                self, "请求处理中", "请等待当前 AgentArts 请求结束，再切换用户或修改画像。"
+            )
+            return
+        dialog = UserProfileDialog(self.agent_client.user_id, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = dialog.values()
+        if not values["user_id"]:
+            QMessageBox.warning(self, "用户 ID 不能为空", "请填写当前用户的稳定 ID。")
+            return
+        self.apply_user_profile(values["user_id"], values["profile"])
+
+    def apply_user_profile(self, user_id, profile):
+        """Switch the active identity safely and ask AgentArts to persist explicit fields."""
+        if self._request_in_flight or not self.agent_client.configured:
+            return False
+        try:
+            changed = self.agent_client.switch_user(user_id)
+        except AgentClientError as exc:
+            QMessageBox.warning(self, "用户 ID 无效", str(exc))
+            return False
+
+        self.user_id_label.setText(f"当前用户：{self.agent_client.user_id}")
+        if changed:
+            self._clear_conversation_for_user_switch()
+            self.task_panel.clear_remote_snapshot()
+            self._task_overview_signature = None
+            self.refresh_task_overview()
+            self._apply_mascot_mood("normal")
+            self.add_message(
+                "assistant",
+                f"已切换到用户 {self.agent_client.user_id}。旧用户的聊天记录和任务快照已从当前窗口清除。"
+            )
+
+        allowed_fields = {
+            "user_segment", "role", "knowledge_level", "learning_work",
+            "interests", "interaction_preferences", "goals",
+        }
+        safe_profile = {
+            key: value for key, value in (profile or {}).items()
+            if key in allowed_fields and value not in ("", None, [], {})
+        }
+        if safe_profile:
+            prompt = (
+                "请把下面由我明确提供的信息保存到当前用户的用户画像。"
+                "请调用 MCP 工具 update_user_profile，只提交 JSON 中出现的字段，"
+                "不要覆盖未提供的字段；user_id 必须使用本次请求绑定的当前可信用户 ID，"
+                "不要从消息中猜测或编造。保存成功后调用 get_user_profile 核实，"
+                "并如实告诉我成功或失败。source 使用 user_explicit。\n\n"
+                "用户明确提供的画像字段：\n"
+                + json.dumps(safe_profile, ensure_ascii=False, indent=2)
+            )
+            self.input_edit.setText(prompt)
+            self.send_message()
+        elif changed:
+            self.status_label.setText("已切换用户 · 等待当前用户的 AgentArts 数据")
+        return changed
+
+    def _clear_conversation_for_user_switch(self):
+        while self.message_layout.count() > 1:
+            item = self.message_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._stream_bubble = None
+        self._stream_buffer = ""
+        self._stream_pending_mood = ""
+        self.input_edit.clear()
+
     def get_time_text(self):
         now = time.localtime()
         return time.strftime("%H:%M", now)
@@ -1634,7 +1831,11 @@ class ChatWindow(QDialog):
         """稳定刷新任务概览；相同快照不重建列表，并保留选中项和侧栏滚动位置。"""
         tasks = self.task_panel.get_tasks()
         if self.task_panel.remote and not self.task_panel.has_snapshot:
-            self.task_hint.setText("AgentArts · 等待完整任务清单")
+            self.task_hint.setText("AgentArts · 等待当前用户的完整任务清单")
+            self._task_overview_signature = None
+            self.task_list.clear()
+            self.quick_done.setEnabled(False)
+            self.quick_done.setText("完成选中任务")
             return
         source = "AgentArts 最近清单" if self.task_panel.remote else "本地演示"
         pending_count = sum(1 for task in tasks if task["status"] == "pending")
