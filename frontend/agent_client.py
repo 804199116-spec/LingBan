@@ -77,6 +77,7 @@ class AgentReply:
     raw: Any
     tasks: list[dict] | None = None
     snapshot_warning: str = ""
+    plan: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,48 @@ def field(data, path):
         else:
             return None
     return data
+
+
+def parse_plan_message(text):
+    """Return a validated plan payload when text contains the agreed plan protocol."""
+    if not isinstance(text, str):
+        return None
+
+    candidate = text.strip().lstrip("\ufeff")
+    fence = chr(96) * 3
+    if candidate.startswith(fence):
+        lines = candidate.splitlines()
+        if (len(lines) >= 3 and lines[-1].strip() == fence
+                and lines[0].strip().lower() in (fence, fence + "json")):
+            candidate = "\n".join(lines[1:-1]).strip()
+
+    try:
+        payload = json.loads(candidate)
+    except (TypeError, ValueError):
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("message_type") == "plan":
+        payload = payload.get("content")
+        if isinstance(payload, str):
+            return parse_plan_message(payload)
+    if not isinstance(payload, dict):
+        return None
+
+    title = payload.get("title")
+    overview = payload.get("overview")
+    phases = payload.get("phases")
+    tasks = payload.get("tasks")
+    if (not isinstance(title, str) or not title.strip()
+            or not isinstance(overview, dict)
+            or not isinstance(phases, list)
+            or not isinstance(tasks, list)
+            or not all(isinstance(item, dict) for item in phases + tasks)):
+        return None
+    if "confirmation_required" in payload and not isinstance(payload["confirmation_required"], bool):
+        return None
+    return dict(payload)
 
 
 def complete_snapshot(data, user_id):
@@ -383,7 +426,9 @@ class AgentClient:
                     content = payload["data"].get("content")
                 if not isinstance(content, str) or not content.strip():
                     raise AgentNetworkError("AgentArts summary_response 缺少最终回复文本")
-                summary_reply = AgentReply(content.strip(), payload)
+                plan = parse_plan_message(content.strip())
+                display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else content.strip()
+                summary_reply = AgentReply(display_text, payload, plan=plan)
                 return None
 
             if event == "workflow_finished":
@@ -398,7 +443,9 @@ class AgentClient:
                     outputs = data.get("outputs")
                     content = outputs.get("responseContent") if isinstance(outputs, dict) else None
                     if isinstance(content, str) and content.strip():
-                        summary_reply = AgentReply(content.strip(), payload)
+                        plan = parse_plan_message(content.strip())
+                display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else content.strip()
+                summary_reply = AgentReply(display_text, payload, plan=plan)
                 return None
 
             if event in ("end", "done"):
@@ -492,4 +539,6 @@ class AgentClient:
         obj = field(data, self.snapshot_path) if self.snapshot_path else None
         tasks = complete_snapshot(obj, user_id or self.user_id) if obj is not None else None
         warning = "未收到有效的完整任务清单，保留上一次显示。" if obj is not None and tasks is None else ""
-        return AgentReply(msg.strip(), data, tasks, warning)
+        plan = parse_plan_message(msg.strip())
+        display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else msg.strip()
+        return AgentReply(display_text, data, tasks, warning, plan)
