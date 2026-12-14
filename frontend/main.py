@@ -1447,11 +1447,18 @@ class ChatWindow(QDialog):
 
         # 创建快捷操作按钮
         self.quick_add = QPushButton("＋ 新建任务")
+        self.quick_sync = QPushButton("同步云端任务")
         self.quick_view = QPushButton("查看全部任务")
         self.quick_done = QPushButton("完成选中任务")
+        self.quick_sync.setEnabled(self.task_panel.remote)
+        self.quick_sync.setToolTip(
+            "通过 AgentArts 查询当前用户的完整任务清单"
+            if self.task_panel.remote else "连接 AgentArts 后可同步云端任务"
+        )
 
         for btn in [
             self.quick_add,
+            self.quick_sync,
             self.quick_view,
             self.quick_done
         ]:
@@ -1460,6 +1467,7 @@ class ChatWindow(QDialog):
 
         quick_layout.addWidget(quick_title)
         quick_layout.addWidget(self.quick_add)
+        quick_layout.addWidget(self.quick_sync)
         quick_layout.addWidget(self.quick_view)
         quick_layout.addWidget(self.quick_done)
 
@@ -1742,6 +1750,7 @@ class ChatWindow(QDialog):
 
         # 任务管理联动
         self.quick_add.clicked.connect(self.quick_create_task)
+        self.quick_sync.clicked.connect(self.query_remote_tasks)
         self.quick_view.clicked.connect(self.open_task_panel)
         self.quick_done.clicked.connect(self.complete_selected_task)
         self.task_list.currentItemChanged.connect(self.update_quick_task_action)
@@ -2111,6 +2120,28 @@ class ChatWindow(QDialog):
         self.pet_window.open_chat()
         self.input_edit.setText(draft)
         self.input_edit.setFocus()
+
+    def query_remote_tasks(self):
+        """Fetch a complete task snapshot from AgentArts on explicit user action."""
+        if not self.task_panel.remote:
+            self.open_task_panel()
+            return False
+        if self._agent_config_error:
+            QMessageBox.warning(self, "AgentArts 配置错误", self._agent_config_error)
+            return False
+        if self._request_in_flight:
+            QMessageBox.information(self, "请求处理中", "请等待当前 AgentArts 请求结束。")
+            return False
+        if self.input_edit.text().strip():
+            QMessageBox.information(self, "已有草稿", "请先发送或清空当前输入，再同步云端任务。")
+            return False
+        self._agent_command_display_text = "同步云端任务"
+        self.input_edit.setText(
+            "请查询当前用户的全部任务。必须调用 MCP 工具 get_tasks，参数 status='all'。"
+            "请返回完整 task_result JSON；task_snapshot 必须包含 status='all'、准确 count 和完整 tasks 列表。"
+        )
+        self.send_message()
+        return True
 
     def build_mock_reply(self, user_text: str):
         lower_text = user_text.lower()
