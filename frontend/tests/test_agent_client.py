@@ -152,9 +152,9 @@ class AgentClientTests(unittest.TestCase):
         client = AgentClient(
             "https://agentarts.example.invalid/runtimes/agent-arts-test/invocations",
             api_key="test-key",
-            user_id="lingban-member-b-test",
+            user_id="u_demo_001",
             session_id="session-test-001",
-            request_template={"query": "{message}", "user_id": "{user_id}"},
+            request_template={"query": "{message}"},
             response_path="reply",
         )
         opener = FakeOpener(
@@ -168,10 +168,10 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(headers["authorization"], "Bearer test-key")
         self.assertEqual(headers["content-type"], "application/json")
         self.assertEqual(headers["x-hw-agentarts-session-id"], "session-test-001")
-        self.assertEqual(headers["x-hw-agentgateway-user-id"], "lingban-member-b-test")
+        self.assertEqual(headers["x-hw-agentgateway-user-id"], "u_demo_001")
         self.assertEqual(
             json.loads(opener.request.data.decode("utf-8")),
-            {"query": "查询A12会议室在9:00到10:00的状态", "user_id": "lingban-member-b-test"},
+            {"query": "查询A12会议室在9:00到10:00的状态"},
         )
 
     def test_switch_user_rotates_session_and_binds_new_identity(self):
@@ -179,7 +179,7 @@ class AgentClientTests(unittest.TestCase):
             "https://agentarts.example.invalid/chat",
             user_id="student_001",
             session_id="old-session",
-            request_template={"query": "{message}", "user_id": "{user_id}"},
+            request_template={"query": "{message}"},
         )
         old_session = client.session_id
         self.assertTrue(client.switch_user("worker_001"))
@@ -192,19 +192,36 @@ class AgentClientTests(unittest.TestCase):
         request, _ = client._build_request("你好")
         self.assertEqual(
             json.loads(request.data.decode("utf-8")),
-            {"query": "你好", "user_id": "worker_001"},
+            {"query": "你好"},
         )
         headers = {key.lower(): value for key, value in request.header_items()}
         self.assertEqual(headers["x-hw-agentgateway-user-id"], "worker_001")
 
-    def test_multi_user_request_requires_explicit_runtime_identity_binding(self):
+    def test_multi_user_identity_can_use_gateway_header_without_body_field(self):
         client = AgentClient(
             "https://agentarts.example.invalid/chat",
             user_id="student_001",
             request_template={"query": "{message}"},
         )
-        with self.assertRaisesRegex(AgentConfigurationError, "显式传递"):
-            client._build_request("你好")
+        request, _ = client._build_request("你好")
+        self.assertEqual(
+            json.loads(request.data.decode("utf-8")),
+            {"query": "你好"},
+        )
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(headers["x-hw-agentgateway-user-id"], "student_001")
+
+    def test_runtime_can_optionally_bind_user_id_to_a_declared_workflow_input(self):
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            user_id="student_001",
+            request_template={"query": "{message}", "uid": "{user_id}"},
+        )
+        request, _ = client._build_request("你好")
+        self.assertEqual(
+            json.loads(request.data.decode("utf-8")),
+            {"query": "你好", "uid": "student_001"},
+        )
 
     def test_plain_reply_mood_marker_is_hidden_and_extracted(self):
         client = AgentClient(
