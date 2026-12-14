@@ -1804,10 +1804,10 @@ class ChatWindow(QDialog):
             return "收到！我先模拟把这个任务标记完成。等后续接入真实后端后，就会真正更新数据库里的任务状态。", "happy"
 
         if "紧急" in user_text or "着急" in user_text:
-            return "我感受到你现在有点着急！我先切换到激动态陪你一起冲刺一下。", "excited"
+            return "我感受到你现在有点着急！我们先把最紧急的一步拆开。", "excited"
 
         if "累" in user_text or "困" in user_text or "休息" in user_text:
-            return "辛苦啦，那我先切换成放松一点的状态陪着你。你也记得休息一下哦。", "calm"
+            return "辛苦啦，先给自己一点休息时间吧。我可以陪你慢慢来。", "calm"
 
         return "我收到啦！目前我是界面演示版，已经可以展示聊天、情绪切换和动画效果。下一步我们再把我接入真实的 AgentArts 智能体。", "normal"
 
