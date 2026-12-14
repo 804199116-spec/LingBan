@@ -151,7 +151,9 @@ def parse_plan_message(text):
     if not isinstance(text, str):
         return None
 
-    display_source, marker_mood = split_mood(text)
+    marker_matches = list(_MOOD_MARKER_RE.finditer(text))
+    marker_mood = marker_matches[-1].group(1).lower() if marker_matches else None
+    display_source = _MOOD_MARKER_RE.sub("", text)
     candidate = display_source.strip().lstrip("\ufeff")
     fence = chr(96) * 3
     if candidate.startswith(fence):
