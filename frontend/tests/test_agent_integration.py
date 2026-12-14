@@ -228,7 +228,7 @@ class IntegrationTests(unittest.TestCase):
         prompt = chat.input_edit.text()
         self.assertIn("get_user_profile", prompt)
         self.assertNotIn("update_user_profile", prompt)
-        self.assertIn("不得更新、创建或删除画像", prompt)
+        self.assertIn("不要更新、创建或删除画像", prompt)
         send.assert_called_once()
 
     def test_sse_mood_marker_updates_both_mascots_without_showing_marker(self):

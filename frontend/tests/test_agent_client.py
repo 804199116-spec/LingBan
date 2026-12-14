@@ -475,7 +475,7 @@ class AgentClientTests(unittest.TestCase):
         client = AgentClient(
             "https://agentarts.example.invalid/chat",
             user_id="lingban-member-b-test",
-            request_template={"message": "{message}"},
+            request_template={"message": "{message}", "user_id": "{user_id}"},
         )
 
         with patch(
@@ -529,7 +529,7 @@ class AgentClientTests(unittest.TestCase):
         client = AgentClient(
             "https://agentarts.example.invalid/chat",
             user_id="lingban-member-b-test",
-            request_template={"message": "{message}"},
+            request_template={"message": "{message}", "user_id": "{user_id}"},
         )
 
         with patch(

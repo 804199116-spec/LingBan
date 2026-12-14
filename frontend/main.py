@@ -1814,6 +1814,15 @@ class ChatWindow(QDialog):
             item = self.message_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                # Hide and scrub the old user's text immediately; deleteLater alone
+                # leaves the QObject discoverable until Qt processes deferred deletes.
+                widget.hide()
+                if isinstance(widget, MessageBubble):
+                    widget.text = ""
+                if hasattr(widget, "plan"):
+                    widget.plan = {}
+                for label in widget.findChildren(QLabel):
+                    label.clear()
                 widget.deleteLater()
         self._stream_bubble = None
         self._stream_buffer = ""
