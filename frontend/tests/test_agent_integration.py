@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 from agent_client import AgentClient, AgentConfigurationError, AgentNetworkError, AgentReply, AgentTimeoutError
-from main import MessageBubble, PetWindow
+from main import MessageBubble, PetWindow, PlanCardMessage
 
 
 class Endpoint(BaseHTTPRequestHandler):
@@ -129,6 +129,87 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("失败", chat.status_label.text())
         chat.close()
         pet.open_chat()
+
+    def test_manual_emotion_change_does_not_add_chat_message(self):
+        pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+
+        before = len(chat.findChildren(MessageBubble))
+        chat.change_emotion("happy")
+
+        self.assertEqual(len(chat.findChildren(MessageBubble)), before)
+        self.assertEqual(chat.mood_label.text(), "当前心情：开心")
+
+    def test_sse_plan_json_is_rendered_as_card_without_raw_json_bubble(self):
+        plan = {
+            "message_type": "plan",
+            "content": {
+                "plan_type": "study",
+                "title": "高数期末复习计划",
+                "overview": {
+                    "goal": "完成高数系统复习",
+                    "start_date": "2026-12-13",
+                    "end_date": "2027-01-11",
+                    "daily_minutes": 180,
+                    "total_minutes": 5400,
+                },
+                "phases": [
+                    {
+                        "name": "基础攻坚",
+                        "start_date": "2026-12-13",
+                        "end_date": "2026-12-24",
+                        "goal": "掌握多元微分学",
+                        "topics": ["空间解析几何"],
+                    }
+                ],
+                "tasks": [
+                    {
+                        "title": "整理平面与直线方程",
+                        "description": "整理常见方程并完成典型题",
+                        "priority": "P1",
+                        "deadline": "2026-12-18T22:00:00+08:00",
+                        "estimated_minutes": 90,
+                    }
+                ],
+                "confirmation_required": True,
+            },
+        }
+        plan_text = json.dumps(plan, ensure_ascii=False)
+        events = [
+            {"event": "message", "content": plan_text[:35], "role": "assistant"},
+            {"event": "message", "content": plan_text[35:], "role": "assistant"},
+            {"event": "summary_response", "content": plan_text, "role": "assistant"},
+            {"event": "end"},
+        ]
+        self.server.content_type = "text/event-stream"
+        self.server.stream_chunks = [
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
+            for event in events
+        ]
+
+        pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+        chat.input_edit.setText("帮我制定高数复习计划")
+        chat.send_btn.click()
+
+        self.wait_for(lambda: len(chat.findChildren(PlanCardMessage)) == 1)
+        self.wait_for(lambda: chat._agent_thread is None)
+
+        card = chat.findChildren(PlanCardMessage)[0]
+        labels = [label.text() for label in card.findChildren(QLabel)]
+        self.assertIn("高数期末复习计划", labels)
+        self.assertTrue(any("基础攻坚" in value for value in labels))
+        self.assertTrue(any("整理平面与直线方程" in value for value in labels))
+        self.assertTrue(any("尚未保存到任务管理" in value for value in labels))
+        self.assertFalse(any(
+            "message_type" in bubble.text or '"title"' in bubble.text
+            for bubble in chat.findChildren(MessageBubble)
+        ))
+
 
     def test_incremental_transport_updates_one_bubble(self):
         pet = PetWindow()
