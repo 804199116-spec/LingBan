@@ -5,6 +5,8 @@
 - PySide6 桌宠悬浮窗、聊天窗口和任务管理面板。
 - 本地演示任务保存在 `%LOCALAPPDATA%\\LingBan\\tasks_demo.json`。
 - `AgentClient` 通过进程环境变量接入 AgentArts；未配置时明确进入本地演示模式。
+- Agent 返回符合协议的计划 JSON 时，前端将其归一化为三模块只读预览卡片；普通聊天仍显示为普通气泡。
+- 手动切换桌宠心情只更新桌宠表情和心情标签，不再向聊天记录插入状态提示。
 - 桌面端只在收到通过完整性校验的 `get_tasks(status=all)` 快照后替换远程任务列表。
 - 纸团桌宠与聊天窗口预览共用同一套圆润轮廓，并使用正方形绘制区域，避免预览卡片宽度导致横向拉伸。
 
@@ -59,12 +61,12 @@ Pop-Location
 Remove-Item Env:QT_QPA_PLATFORM
 ```
 
-当前测试文件共包含 29 个测试用例：
+当前测试文件共包含 33 个测试用例：
 
 | 测试文件 | 用例数 | 覆盖范围 |
 |---|---:|---|
-| `test_agent_client.py` | 12 | 配置、模板、JSON/SSE 响应、工具事件、HTTP 错误和密钥脱敏 |
-| `test_agent_integration.py` | 6 | 本机模拟 AgentArts、SSE 增量气泡、工具进度、快照更新和异常处理 |
+| `test_agent_client.py` | 14 | 配置、模板、JSON/SSE 响应、结构化计划、工具事件、HTTP 错误和密钥脱敏 |
+| `test_agent_integration.py` | 8 | 本机模拟 AgentArts、SSE 增量气泡、计划卡片、心情切换、工具进度和异常处理 |
 | `test_task_panel.py` | 5 | 演示任务增删改完、持久化和远程只读快照 |
 | `test_desktop_startup.py` | 1 | 独立进程启动、任务保存与重启恢复 |
 | `test_mascot_geometry.py` | 5 | 方形比例、情绪轮廓一致性、边界和四种表情绘制 |
@@ -81,6 +83,7 @@ Remove-Item Env:QT_QPA_PLATFORM
 
 ## 当前尚待完成
 
+- 计划卡片目前只做预览；后端尚未在主分支提供 create_plan / confirm_plan / batch_add_tasks，不能将预览任务伪装成已保存任务。
 - 成员 A 提供 AgentArts 的正式 endpoint、请求 JSON schema、鉴权配置和测试账号；SSE 事件格式已按其样例实现。
 - 与成员 C 的 MCP 服务进行真实端到端验证。
 - 在目标 Windows 设备上检查纸团实际效果并留存截图。
