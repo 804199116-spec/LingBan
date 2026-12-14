@@ -147,14 +147,28 @@ def parse_plan_message(text):
     return dict(payload)
 
 
+
 def complete_snapshot(data, user_id):
-    """Accept only a full get_tasks(all) result per docs/api_contract.md."""
-    if not isinstance(data, dict) or data.get("ok") is not True or data.get("status") != "all":
+    """Accept a complete get_tasks(all) snapshot in legacy or phase-two format."""
+    if not isinstance(data, dict):
+        return None
+
+    # Phase-two MCP tools use {success, data, message, error_code}.
+    # Keep compatibility with the earlier desktop contract {ok, status, ...}.
+    if data.get("success") is True:
+        if data.get("error_code") not in (None, ""):
+            return None
+        data = data.get("data")
+    elif data.get("ok") is not True:
+        return None
+
+    if not isinstance(data, dict) or data.get("status") != "all":
         return None
     tasks = data.get("tasks")
     if (not isinstance(tasks, list) or type(data.get("count")) is not int
             or data["count"] != len(tasks) or data.get("has_more") or data.get("next_cursor")):
         return None
+
     ids = set()
     owners = set()
     for row in tasks:
@@ -175,6 +189,75 @@ def complete_snapshot(data, user_id):
     if len(owners) > 1 or (owners and user_id and owners != {user_id}):
         return None
     return [dict(row) for row in tasks]
+
+
+def parse_task_result_message(text, user_id=None):
+    """Extract assistant text and a full task snapshot from the task-result protocol."""
+    if not isinstance(text, str):
+        return None
+
+    candidate = text.strip().lstrip("\\ufeff")
+    fence = chr(96) * 3
+    if candidate.startswith(fence):
+        lines = candidate.splitlines()
+        if (len(lines) >= 3 and lines[-1].strip() == fence
+                and lines[0].strip().lower() in (fence, fence + "json")):
+            candidate = "\\n".join(lines[1:-1]).strip()
+
+    try:
+        payload = json.loads(candidate)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+
+    is_task_result = payload.get("message_type") == "task_result"
+    body = payload.get("content")
+    if is_task_result and isinstance(body, dict):
+        merged = dict(payload)
+        merged.update(body)
+        payload = merged
+    elif is_task_result and isinstance(body, str):
+        try:
+            nested = json.loads(body)
+        except ValueError:
+            nested = None
+        if isinstance(nested, dict):
+            merged = dict(payload)
+            merged.update(nested)
+            payload = merged
+        elif not isinstance(payload.get("assistant_text"), str):
+            payload["assistant_text"] = body
+
+    if not is_task_result and "task_snapshot" not in payload:
+        return None
+
+    assistant_text = payload.get("assistant_text")
+    if not isinstance(assistant_text, str) or not assistant_text.strip():
+        for key in ("text", "message"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                assistant_text = value
+                break
+    if not isinstance(assistant_text, str) or not assistant_text.strip():
+        assistant_text = "任务结果已返回。"
+
+    snapshot = payload.get("task_snapshot")
+    if isinstance(snapshot, str):
+        try:
+            snapshot = json.loads(snapshot)
+        except ValueError:
+            snapshot = None
+    tasks = complete_snapshot(snapshot, user_id) if snapshot is not None else None
+    warning = (
+        "未收到有效的完整任务清单，保留上一次显示。"
+        if tasks is None else ""
+    )
+    return {
+        "text": assistant_text.strip(),
+        "tasks": tasks,
+        "snapshot_warning": warning,
+    }
 
 
 class AgentClient:
@@ -310,7 +393,7 @@ class AgentClient:
             with build_opener(*handlers).open(request, timeout=self.timeout) as response:
                 mime = response.headers.get_content_type()
                 if mime == "text/event-stream":
-                    yield from self._iter_sse_reply(response)
+                    yield from self._iter_sse_reply(response, user_id=user_id)
                     return
                 if mime not in ("application/json", "text/plain") and not mime.endswith("+json"):
                     raise AgentNetworkError("服务返回了不支持的内容类型，请核对部署协议")
@@ -366,7 +449,7 @@ class AgentClient:
             raise AgentNetworkError("AgentArts 响应结束，缺少最终回复")
         return final_reply
 
-    def _iter_sse_reply(self, response):
+    def _iter_sse_reply(self, response, *, user_id=None):
         """Decode SSE frames whose JSON data contains an AgentArts event name."""
         total_bytes = 0
         data_lines = []
@@ -424,11 +507,22 @@ class AgentClient:
                 content = payload.get("content")
                 if content is None and isinstance(payload.get("data"), dict):
                     content = payload["data"].get("content")
+                if isinstance(content, dict):
+                    content = json.dumps(content, ensure_ascii=False)
                 if not isinstance(content, str) or not content.strip():
                     raise AgentNetworkError("AgentArts summary_response 缺少最终回复文本")
-                plan = parse_plan_message(content.strip())
-                display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else content.strip()
-                summary_reply = AgentReply(display_text, payload, plan=plan)
+                task_result = parse_task_result_message(content.strip(), user_id or self.user_id)
+                if task_result is not None:
+                    summary_reply = AgentReply(
+                        task_result["text"],
+                        payload,
+                        tasks=task_result["tasks"],
+                        snapshot_warning=task_result["snapshot_warning"],
+                    )
+                else:
+                    plan = parse_plan_message(content.strip())
+                    display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else content.strip()
+                    summary_reply = AgentReply(display_text, payload, plan=plan)
                 return None
 
             if event == "workflow_finished":
@@ -442,10 +536,21 @@ class AgentClient:
                         raise AgentNetworkError(f"AgentArts 工作流执行失败：{_safe_error_summary(detail)}")
                     outputs = data.get("outputs")
                     content = outputs.get("responseContent") if isinstance(outputs, dict) else None
+                    if isinstance(content, dict):
+                        content = json.dumps(content, ensure_ascii=False)
                     if isinstance(content, str) and content.strip():
-                        plan = parse_plan_message(content.strip())
-                        display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else content.strip()
-                        summary_reply = AgentReply(display_text, payload, plan=plan)
+                        task_result = parse_task_result_message(content.strip(), user_id or self.user_id)
+                        if task_result is not None:
+                            summary_reply = AgentReply(
+                                task_result["text"],
+                                payload,
+                                tasks=task_result["tasks"],
+                                snapshot_warning=task_result["snapshot_warning"],
+                            )
+                        else:
+                            plan = parse_plan_message(content.strip())
+                            display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else content.strip()
+                            summary_reply = AgentReply(display_text, payload, plan=plan)
                 return None
 
             if event in ("end", "done"):
@@ -527,7 +632,16 @@ class AgentClient:
         yield summary_reply
 
     def _normalize_response(self, text, *, user_id=None, plain=False):
+        effective_user_id = user_id or self.user_id
         if plain and not self.response_path and text.strip():
+            task_result = parse_task_result_message(text.strip(), effective_user_id)
+            if task_result is not None:
+                return AgentReply(
+                    task_result["text"],
+                    text,
+                    tasks=task_result["tasks"],
+                    snapshot_warning=task_result["snapshot_warning"],
+                )
             plan = parse_plan_message(text.strip())
             display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else text.strip()
             return AgentReply(display_text, text, plan=plan)
@@ -535,11 +649,40 @@ class AgentClient:
             data = json.loads(text)
         except ValueError:
             raise AgentNetworkError("AgentArts 响应为空或不是配置所需的 JSON") from None
-        msg = field(data, self.response_path)
+
+        if (not self.response_path and isinstance(data, dict)
+                and (data.get("message_type") == "task_result"
+                     or ("assistant_text" in data and "task_snapshot" in data))):
+            msg = json.dumps(data, ensure_ascii=False)
+        else:
+            msg = field(data, self.response_path)
+        if isinstance(msg, dict):
+            msg = json.dumps(msg, ensure_ascii=False)
         if not isinstance(msg, str) or not msg.strip():
             raise AgentNetworkError("没有找到回复文本，请核对 AGENTARTS_RESPONSE_PATH")
+
         obj = field(data, self.snapshot_path) if self.snapshot_path else None
-        tasks = complete_snapshot(obj, user_id or self.user_id) if obj is not None else None
+        if obj is None and isinstance(data, dict):
+            obj = data.get("task_snapshot")
+
+        task_result = parse_task_result_message(msg.strip(), effective_user_id)
+        if task_result is not None:
+            tasks = task_result["tasks"]
+            warning = task_result["snapshot_warning"]
+            # A separately configured full snapshot remains a valid fallback.
+            if tasks is None and obj is not None:
+                fallback_tasks = complete_snapshot(obj, effective_user_id)
+                if fallback_tasks is not None:
+                    tasks = fallback_tasks
+                    warning = ""
+            return AgentReply(
+                task_result["text"],
+                data,
+                tasks=tasks,
+                snapshot_warning=warning,
+            )
+
+        tasks = complete_snapshot(obj, effective_user_id) if obj is not None else None
         warning = "未收到有效的完整任务清单，保留上一次显示。" if obj is not None and tasks is None else ""
         plan = parse_plan_message(msg.strip())
         display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else msg.strip()
