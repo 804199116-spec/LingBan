@@ -208,7 +208,7 @@ class IntegrationTests(unittest.TestCase):
         ]
         self.server.content_type = "text/event-stream"
         self.server.stream_chunks = [
-            ("data: " + json.dumps(event, ensure_ascii=False) + "\\n\\n").encode("utf-8")
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
             for event in events
         ]
 

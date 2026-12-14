@@ -194,7 +194,8 @@ class AgentClientTests(unittest.TestCase):
             json.loads(request.data.decode("utf-8")),
             {"query": "你好", "user_id": "worker_001"},
         )
-        self.assertEqual(request.get_header("X-hw-agentgateway-user-id"), "worker_001")
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(headers["x-hw-agentgateway-user-id"], "worker_001")
 
     def test_plain_reply_mood_marker_is_hidden_and_extracted(self):
         client = AgentClient(
@@ -244,7 +245,7 @@ class AgentClientTests(unittest.TestCase):
                 "error_code": None,
             },
         }
-        source = "\\ufeff" + "```json\\n" + json.dumps(task_result, ensure_ascii=False) + "\\n```"
+        source = "\ufeff" + "```json\n" + json.dumps(task_result, ensure_ascii=False) + "\n```"
         result = __import__("agent_client").parse_task_result_message(source)
         self.assertEqual(result["text"], "已读取当前画像并返回任务清单。")
         self.assertEqual(result["mood"], "happy")
