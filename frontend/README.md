@@ -6,7 +6,7 @@
 - 本地演示任务保存在 `%LOCALAPPDATA%\\LingBan\\tasks_demo.json`，与远程 AgentArts 任务严格隔离。
 - `AgentClient` 通过进程环境变量接入 AgentArts；未配置时明确进入本地演示模式。
 - 支持普通 JSON/文本响应与 SSE 流式响应；结构化计划只显示为只读预览，不伪装成已入库任务。
-- 任务管理中心显示 AgentArts 返回的完整任务快照，统计、筛选和操作状态与同一份数据源保持一致。
+- 任务管理中心显示 AgentArts 返回的完整任务快照，统计、筛选和操作状态与同一份数据源保持一致；主窗口提供“同步云端任务”快捷操作，可主动拉取当前用户的完整任务清单。
 - 远程任务支持新增、查询、完成、恢复、编辑和删除。编辑使用现有表单，删除需要二次确认；操作通过聊天请求交给 AgentArts 调用 MCP 工具，收到完整任务快照后再刷新界面，不做虚假乐观更新。
 - 左侧任务概览在快照未变化时不重建列表；快照变化时保留仍存在的选中任务和侧栏滚动位置，减少闪跳。
 - Agent 普通回复末尾的 `[[mood:calm|normal|happy|excited]]`、任务 `task_result` JSON 的顶层 `mood`、计划 JSON 的 mood 均可驱动桌宠自动切换表情。
@@ -30,11 +30,11 @@ python -m venv .venv
 配置模板见 [`.env.example`](.env.example)。在启动灵伴的同一个 PowerShell 窗口设置环境变量：
 
 ```powershell
-$env:AGENTARTS_API_URL = "https://<gateway>/runtimes/<runtime-name>/invocations"
-$env:AGENTARTS_REQUEST_TEMPLATE_JSON = '{"query":"{message}","uid":"{user_id}"}'
+$env:AGENTARTS_API_URL = "https://defaultgw-mm4ggzbumf.cn-southwest-2.huaweicloud-agentarts.com/runtimes/agent-arts-7c6148a04be54e038c3e096d7b2e662e/invocations"
+$env:AGENTARTS_REQUEST_TEMPLATE_JSON = '{"query":"{message}"}'
 $env:AGENTARTS_AUTH_HEADER = "Authorization"
 $env:AGENTARTS_AUTH_SCHEME = "Bearer"
-$env:AGENTARTS_USER_ID = "<与 AgentArts/MCP 数据一致的稳定用户 ID>"
+$env:AGENTARTS_USER_ID = "u_demo_001"
 $secureKey = Read-Host "请输入 AgentArts API Key" -AsSecureString
 $env:AGENTARTS_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Password
 ```
@@ -45,7 +45,7 @@ $env:AGENTARTS_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Pas
 
 聊天窗口顶部的“用户画像 / 切换用户”可以切换当前稳定 `user_id`，并填写用户群体、岗位、知识水平、学习/工作内容、兴趣、回答偏好和目标。对话框提供“读取当前画像”和“保存并应用”两个操作：读取只调用 `get_user_profile`，不会改写数据；保存只提交明确填写的字段，由 Agent 调用 `update_user_profile` 保存，再调用 `get_user_profile` 核实；留空字段不会覆盖已有画像。切换用户时会轮换 AgentArts session ID，并清除当前窗口旧用户的聊天记录和任务快照，防止不同用户的数据在界面中混用。
 
-客户端通过请求模板中的 `{user_id}` 占位符，把当前 ID 绑定到 AgentArts 工作流实际定义的入参（例如 `uid` 或 `user_id`），并同步发送 `X-Hw-Agentgateway-User-Id` 请求头。模板未绑定 `{user_id}` 时客户端会在发送前报配置错误，避免身份丢失。请确保 AgentArts Runtime 将该可信会话身份传给主 Agent / MCP 工具。切换仅用于开发和演示；`user_id` 本身不是登录认证。正式多人使用必须由登录系统或可信网关把已认证用户映射为 user_id，不能允许用户伪造他人 ID。\n\n`AGENTARTS_USER_ID` 是当前桌面实例配置的用户身份。不同自然人必须使用不同且可信的 user_id；多人共用同一电脑时，需要登录/账号切换或可信网关身份映射，不能让模型自行猜测 user_id，也不要让不同用户共用一个静态 ID，否则画像和记忆会合并。
+当前 LingBan Runtime 的请求体保持 {"query":"{message}"}；桌面端通过 X-Hw-Agentgateway-User-Id 请求头传递稳定身份，并在切换用户时更新该请求头和 session ID。只有当另一个 Runtime 的工作流明确声明 uid/user_id 输入时，才在请求模板中额外添加 {user_id} 占位符。请确保 AgentArts Runtime 将可信网关身份传给主 Agent / MCP 工具。切换仅用于开发和演示；user_id 本身不是登录认证。正式多人使用必须由登录系统或可信网关把已认证用户映射为 user_id，不能允许用户伪造他人 ID。
 
 ## 远程任务操作约定
 
@@ -61,6 +61,16 @@ $env:AGENTARTS_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Pas
 每次成功变更后，AgentArts 都必须再次调用 `get_tasks(status="all")`，并按 `agent/README.md` 的 `task_result` 协议返回完整快照。前端只在收到完整、校验通过的快照后更新列表。操作失败时应明确告知，不得声称已保存。
 
 新增的 `update_task`、`delete_task`、`restore_task` 已写入仓库后端；后端部署更新后，成员 A 需要在 AgentArts 控制台刷新/重新绑定 MCP 工具列表。GitHub 合并不会自动更新云端 AgentArts 配置。
+
+### 一键连接当前 AgentArts Runtime（Windows PowerShell）
+
+在仓库根目录运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\\frontend\\run_agentarts.ps1
+```
+
+脚本会先运行前端回归测试，再安全提示输入 API Key（输入时不显示），使用已核实的 Runtime 地址、`u_demo_001` 和 `{"query":"{message}"}` 请求体启动桌面端。API Key 只保存在当前 PowerShell 进程环境中，不写入仓库文件；退出程序后脚本会清除该环境变量。
 
 ## 自动化测试
 

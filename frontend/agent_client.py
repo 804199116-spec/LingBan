@@ -426,11 +426,10 @@ class AgentClient:
             raise AgentConfigurationError("请求模板缺少 {message}，无法发送用户输入")
 
         effective_user_id = user_id or self.user_id
-        if effective_user_id and "user_id" not in used_fields:
-            raise AgentConfigurationError(
-                "多用户模式要求请求模板显式传递 {user_id}，"
-                "请使用 AgentArts 工作流实际定义的入参名，例如 uid: {user_id}"
-            )
+        # The existing AgentArts Runtime accepts {"query": "..."} and receives
+        # identity separately through X-Hw-Agentgateway-User-Id. A workflow
+        # that explicitly declares a uid/user_id input may still opt in by
+        # adding {user_id} to its request template; do not require that field.
         if not isinstance(self.session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.session_id):
             raise AgentConfigurationError("会话 ID 只能包含英文、数字、连字符和下划线，长度不超过 64")
         if effective_user_id and (

@@ -141,6 +141,22 @@ class IntegrationTests(unittest.TestCase):
         chat.close()
         pet.open_chat()
 
+    def test_remote_sync_button_sends_complete_snapshot_request(self):
+        pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+
+        self.assertTrue(chat.quick_sync.isEnabled())
+        with patch.object(chat, "send_message") as send:
+            chat.quick_sync.click()
+
+        send.assert_called_once_with()
+        self.assertEqual(chat._agent_command_display_text, "同步云端任务")
+        self.assertIn("get_tasks", chat.input_edit.text())
+        self.assertIn("status='all'", chat.input_edit.text())
+        self.assertIn("完整 task_result JSON", chat.input_edit.text())
+
     def test_user_profile_dialog_collects_only_explicit_fields(self):
         dialog = UserProfileDialog("student_001")
         dialog.segment_edit.setCurrentText("学生")
@@ -201,6 +217,7 @@ class IntegrationTests(unittest.TestCase):
         self.addCleanup(pet.close)
         self.addCleanup(chat.close)
         self.assertFalse(chat.agent_client.configured)
+        self.assertFalse(chat.quick_sync.isEnabled())
         chat.agent_client.user_id = "preview_student_01"
 
         def accept_local_dialog(dialog):

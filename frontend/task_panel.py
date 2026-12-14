@@ -842,7 +842,7 @@ class TaskPanel(QDialog):
 
         elif self.remote and not tasks:
             self.empty_label.setText(
-                "当前完整清单中没有任务。" if self.has_snapshot else "等待智能体返回完整清单。点击“查询任务”可前往聊天。"
+                "当前完整清单中没有任务。" if self.has_snapshot else "等待智能体返回完整清单。关闭此窗口后，点击主窗口左侧“同步云端任务”加载。"
             )
         elif not tasks:
             self.empty_label.setText(
