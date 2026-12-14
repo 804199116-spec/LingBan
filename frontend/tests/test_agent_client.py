@@ -174,6 +174,89 @@ class AgentClientTests(unittest.TestCase):
             {"query": "查询A12会议室在9:00到10:00的状态"},
         )
 
+    def test_plan_json_is_normalized_for_card_rendering(self):
+        plan = {
+            "plan_id": None,
+            "plan_type": "study",
+            "title": "高数期末复习计划",
+            "overview": {
+                "goal": "完成高数系统复习",
+                "start_date": "2026-12-13",
+                "end_date": "2027-01-11",
+                "daily_minutes": 180,
+                "total_minutes": 5400,
+                "assumptions": ["考试日期待用户确认"],
+            },
+            "phases": [
+                {
+                    "phase_id": "phase_1",
+                    "name": "基础攻坚",
+                    "start_date": "2026-12-13",
+                    "end_date": "2026-12-24",
+                    "goal": "掌握多元微分学",
+                    "topics": ["空间解析几何"],
+                }
+            ],
+            "tasks": [
+                {
+                    "task_id": None,
+                    "title": "整理平面与直线方程",
+                    "description": "整理常见方程并完成典型题",
+                    "priority": "P1",
+                    "deadline": "2026-12-18T22:00:00+08:00",
+                    "estimated_minutes": 90,
+                    "phase_id": "phase_1",
+                    "status": "pending",
+                }
+            ],
+            "confirmation_required": True,
+        }
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            request_template={"message": "{message}"},
+            response_path="answer",
+        )
+        wrapped = {"message_type": "plan", "content": plan}
+        reply = client._normalize_response(
+            json.dumps({"answer": json.dumps(wrapped, ensure_ascii=False)}, ensure_ascii=False)
+        )
+
+        self.assertEqual(reply.plan, plan)
+        self.assertEqual(reply.text, "已生成计划，请查看下方计划卡片。")
+
+    def test_sse_summary_response_normalizes_plan_json(self):
+        plan = {
+            "plan_type": "study",
+            "title": "高数期末复习计划",
+            "overview": {"goal": "完成复习"},
+            "phases": [{"name": "基础攻坚", "topics": ["函数"]}],
+            "tasks": [{"title": "整理知识点", "priority": "P1"}],
+            "confirmation_required": True,
+        }
+        content = json.dumps({"message_type": "plan", "content": plan}, ensure_ascii=False)
+        events = [
+            {"event": "summary_response", "content": content, "role": "assistant"},
+            {"event": "end"},
+        ]
+        body = b"".join(
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
+            for event in events
+        )
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            request_template={"message": "{message}"},
+        )
+        with patch(
+            "agent_client.build_opener",
+            return_value=FakeOpener(FakeResponse(body, "text/event-stream")),
+        ):
+            decoded = list(client.iter_reply("帮我制定计划"))
+
+        self.assertIsInstance(decoded[-1], AgentReply)
+        self.assertEqual(decoded[-1].plan, plan)
+        self.assertEqual(decoded[-1].text, "已生成计划，请查看下方计划卡片。")
+
+
     def test_error_logs_and_messages_do_not_include_response_or_secret(self):
         secret = "secret-token"
         error = HTTPError(
