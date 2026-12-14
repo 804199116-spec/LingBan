@@ -143,14 +143,16 @@ class IntegrationTests(unittest.TestCase):
         self.addCleanup(pet.close)
         self.addCleanup(chat.close)
 
-        chat._handle_agent_delta("这次做得很好！[[mood:ha")
-        bubbles = chat.findChildren(MessageBubble)
-        self.assertEqual(bubbles[-1].text, "这次做得很好！")
-        self.assertNotIn("[[mood:", bubbles[-1].text)
+        # Avoid leaving queued scroll timers between Qt integration tests.
+        with patch.object(chat, "scroll_to_bottom"):
+            chat._handle_agent_delta("这次做得很好！[[mood:ha")
+            bubbles = chat.findChildren(MessageBubble)
+            self.assertEqual(bubbles[-1].text, "这次做得很好！")
+            self.assertNotIn("[[mood:", bubbles[-1].text)
 
-        chat._handle_agent_delta("ppy]]")
-        self.assertEqual(bubbles[-1].text, "这次做得很好！")
-        chat._handle_agent_reply(AgentReply("这次做得很好！", {}, mood="happy"))
+            chat._handle_agent_delta("ppy]]")
+            self.assertEqual(bubbles[-1].text, "这次做得很好！")
+            chat._handle_agent_reply(AgentReply("这次做得很好！", {}, mood="happy"))
 
         self.assertEqual(chat.mood_label.text(), "当前心情：开心")
         self.assertEqual(chat.pet_window.emotion, "happy")
