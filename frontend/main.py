@@ -897,17 +897,28 @@ class MascotWidget(QWidget):
 class UserProfileDialog(QDialog):
     """Collect an explicit profile and a stable user ID for AgentArts/MCP."""
 
-    def __init__(self, user_id="", parent=None):
+    def __init__(self, user_id="", parent=None, profile=None, local_preview=False):
         super().__init__(parent)
-        self.setWindowTitle("用户画像与用户切换")
+        self.local_preview = bool(local_preview)
+        profile = profile if isinstance(profile, dict) else {}
+        self.setWindowTitle(
+            "用户画像与用户切换（本地预览）"
+            if self.local_preview else "用户画像与用户切换"
+        )
         self.setMinimumWidth(520)
 
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
-        intro = QLabel(
+        intro_text = (
             "不同用户请使用不同的稳定 ID。只填写需要新增或修改的画像字段；"
             "留空字段不会覆盖已有资料。"
         )
+        if self.local_preview:
+            intro_text += (
+                " 当前为本地预览：画像仅保存在本次程序运行的内存中，"
+                "关闭程序后清除，不会调用 AgentArts 或 MCP。"
+            )
+        intro = QLabel(intro_text)
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
@@ -952,24 +963,50 @@ class UserProfileDialog(QDialog):
         self.goals_edit.setMaxLength(500)
         self.goals_edit.setPlaceholderText("当前目标")
         form.addRow("当前目标", self.goals_edit)
+
+        self.segment_edit.setCurrentText(str(profile.get("user_segment", "")))
+        self.role_edit.setText(str(profile.get("role", "")))
+        self.knowledge_edit.setText(str(profile.get("knowledge_level", "")))
+        self.learning_work_edit.setText(str(profile.get("learning_work", "")))
+        self.preferences_edit.setText(str(profile.get("interaction_preferences", "")))
+        self.goals_edit.setText(str(profile.get("goals", "")))
+        interests_value = profile.get("interests", [])
+        if isinstance(interests_value, (list, tuple)):
+            interests_text = "，".join(str(item) for item in interests_value)
+        elif isinstance(interests_value, str):
+            interests_text = interests_value
+        else:
+            interests_text = ""
+        self.interests_edit.setText(interests_text)
         layout.addLayout(form)
 
-        note = QLabel(
+        note_text = (
             "保存画像需要 AgentArts 调用 update_user_profile；切换用户会开启新会话，"
             "并清除当前窗口的聊天记录和旧用户任务快照。用户 ID 是数据分区标识，"
             "不是登录认证；正式多人使用仍需可信登录 / 网关身份校验。"
         )
+        if self.local_preview:
+            note_text = (
+                "本地预览模式：可以体验画像填写和用户切换，但不会写入云端或 SQLite；"
+                "画像只在当前程序运行期间保留，关闭程序后清除。正式多用户隔离仍由 "
+                "AgentArts / MCP 的可信 user_id 和后端权限校验负责。"
+            )
+        note = QLabel(note_text)
         note.setWordWrap(True)
         note.setStyleSheet("color: #81749D; font-size: 12px;")
         layout.addWidget(note)
 
         self.action = "save"
         buttons = QHBoxLayout()
-        self.read_button = QPushButton("读取当前画像")
+        self.read_button = QPushButton(
+            "查看本地画像" if self.local_preview else "读取当前画像"
+        )
         self.read_button.setObjectName("SoftButton")
         cancel = QPushButton("取消")
         cancel.setObjectName("SoftButton")
-        save = QPushButton("保存并应用")
+        save = QPushButton(
+            "保存并应用（本地预览）" if self.local_preview else "保存并应用"
+        )
         self.read_button.setAutoDefault(False)
         self.read_button.setDefault(False)
         cancel.setAutoDefault(False)
@@ -1035,6 +1072,8 @@ class ChatWindow(QDialog):
         self._stream_bubble = None
         self._stream_buffer = ""
         self._stream_pending_mood = ""
+        # Demo-only profiles live in memory and are never presented as cloud-persisted data.
+        self._local_profile_preview = {}
         self.setWindowTitle("LingBan 灵伴")
 
         # 根据电脑屏幕自动计算窗口尺寸
@@ -1726,18 +1765,22 @@ class ChatWindow(QDialog):
         )
 
     def open_user_profile_dialog(self):
-        if not self.agent_client.configured:
-            QMessageBox.information(
-                self, "需要 AgentArts",
-                "用户画像需要真实 AgentArts 和 MCP 服务。当前本地演示模式不会保存云端画像。"
-            )
-            return
         if self._request_in_flight:
             QMessageBox.information(
                 self, "请求处理中", "请等待当前 AgentArts 请求结束，再切换用户或修改画像。"
             )
             return
-        dialog = UserProfileDialog(self.agent_client.user_id, self)
+        local_preview = not self.agent_client.configured
+        current_profile = (
+            self._local_profile_preview.get(self.agent_client.user_id, {})
+            if local_preview else {}
+        )
+        dialog = UserProfileDialog(
+            self.agent_client.user_id,
+            self,
+            profile=current_profile,
+            local_preview=local_preview,
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         values = dialog.values()
@@ -1751,8 +1794,8 @@ class ChatWindow(QDialog):
         )
 
     def apply_user_profile(self, user_id, profile, read_only=False):
-        """Switch the active identity safely and ask AgentArts to persist explicit fields."""
-        if self._request_in_flight or not self.agent_client.configured:
+        """Switch the active identity safely and persist only in the configured backend."""
+        if self._request_in_flight:
             return False
         try:
             changed = self.agent_client.switch_user(user_id)
@@ -1780,6 +1823,43 @@ class ChatWindow(QDialog):
             key: value for key, value in (profile or {}).items()
             if key in allowed_fields and value not in ("", None, [], {})
         }
+
+        if not self.agent_client.configured:
+            current_profile = dict(
+                self._local_profile_preview.get(self.agent_client.user_id, {})
+            )
+            if read_only:
+                if current_profile:
+                    detail = json.dumps(current_profile, ensure_ascii=False, indent=2)
+                    message = (
+                        f"用户 {self.agent_client.user_id} 的本地预览画像：\n{detail}\n\n"
+                        "以上内容仅保存在当前程序内存中，不代表云端已保存。"
+                    )
+                else:
+                    message = (
+                        f"用户 {self.agent_client.user_id} 尚无本地预览画像。"
+                        "填写字段并选择“保存并应用（本地预览）”即可体验界面。"
+                    )
+            else:
+                if safe_profile:
+                    current_profile.update(safe_profile)
+                    self._local_profile_preview[self.agent_client.user_id] = current_profile
+                if current_profile:
+                    detail = json.dumps(current_profile, ensure_ascii=False, indent=2)
+                    message = (
+                        f"已在本地预览中应用用户 {self.agent_client.user_id} 的画像：\n"
+                        f"{detail}\n\n"
+                        "注意：这只是当前程序内存中的预览，不会调用 AgentArts / MCP，"
+                        "关闭程序后清除。"
+                    )
+                else:
+                    message = (
+                        f"已切换到本地预览用户 {self.agent_client.user_id}。"
+                        "由于没有填写画像字段，目前没有保存画像内容。"
+                    )
+            QMessageBox.information(self, "本地画像预览", message)
+            return changed
+
         if safe_profile and not read_only:
             prompt = (
                 "请把下面由我明确提供的信息保存到当前用户的用户画像。"
