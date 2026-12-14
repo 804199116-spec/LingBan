@@ -15,12 +15,12 @@ $ python -m pytest tests -q -s -p no:cacheprovider
 
 | 文件 | 覆盖 | 项数 |
 |---|---|---|
-| `test_smoke.py` | 任务六工具回归、统一返回结构、MCP 协议（initialize / tools·list / tools·call）、schema 级错误结构化 | 19 |
-| `test_memory.py` | 记忆保存/检索/更新/删除/过期/类型过滤/相关性/存储适配层 | 17 |
+| `test_smoke.py` | 任务六工具回归、统一返回结构、MCP 协议（initialize / tools·list / tools·call）、schema 级错误结构化 | 25 |
+| `test_memory.py` | 记忆保存/检索/更新/删除/过期/类型过滤/相关性/存储适配层 | 19 |
 | `test_profile.py` | 画像默认结构、群体/身份/知识水平字段、局部更新、迁移、去重、用户隔离、删除 | 9 |
-| `test_emotion.py` | 情绪保存、倒序、limit、过期、容量上限、清除、枚举校验 | 12 |
+| `test_emotion.py` | 情绪保存、倒序、limit、过期、容量上限、清除、枚举校验 | 13 |
 | `test_user_isolation.py` | 四条业务线交叉越权验证 | 5 |
-| `test_resilience.py` | Memory Store 不可用降级、数据库异常、错误信息不泄露 | 4 |
+| `test_resilience.py` | Memory Store 不可用降级、数据库异常、错误信息不泄露 | 3 |
 
 ## 2. 第二阶段九项验收
 
@@ -103,7 +103,7 @@ curl.exe -i -X POST http://127.0.0.1:8000/mcp `
 - 恢复任务会将状态设为 `pending` 并清空 `completed_at`；
 - MCP `tools/list` 可发现新工具，`tools/call` 能完成更新、完成、恢复和删除的完整链路。
 
-桌面端另有独立的 49 项自动化测试，覆盖远程操作草稿、任务列表快照稳定刷新和选择状态保留，以及多用户切换、画像只读读取/局部更新、旧用户聊天与任务快照清理、Enter 键行为和 SSE mood 同步。真实 AgentArts 侧仍需刷新 MCP 工具列表后进行云端操作验收。
+桌面端另有独立的 53 项自动化测试，覆盖远程操作草稿、任务列表快照稳定刷新和选择状态保留，以及多用户切换、画像只读读取/局部更新、旧用户聊天与任务快照清理、Enter 键行为和 SSE mood 同步。真实 AgentArts 侧仍需刷新 MCP 工具列表后进行云端操作验收。
 
 
 ## 6. 个性化画像与桌宠 mood 增强
@@ -112,5 +112,5 @@ curl.exe -i -X POST http://127.0.0.1:8000/mcp `
 - 增加旧数据库幂等迁移测试：只增加三列，原画像数据保留。
 - 新增画像分群/知识水平局部更新测试，并扩展双用户隔离断言。
 - 前端新增普通回复 mood 标记解析、task_result JSON mood 字段解析、流式半截标记缓冲和双桌宠自动表情联动测试。
-- 本轮 GitHub Actions：后端 **74 passed**；前端 **49 passed**。
+- 本轮 GitHub Actions：后端 **74 passed**；前端 **53 passed**。
 - AgentArts 主提示词属于云端配置，仓库提供了可交给配置负责人的 `agent/个性化画像与情绪表情协议.md`；实际云端生效仍需部署后手动更新并验收。
