@@ -444,8 +444,8 @@ class AgentClient:
                     content = outputs.get("responseContent") if isinstance(outputs, dict) else None
                     if isinstance(content, str) and content.strip():
                         plan = parse_plan_message(content.strip())
-                display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else content.strip()
-                summary_reply = AgentReply(display_text, payload, plan=plan)
+                        display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else content.strip()
+                        summary_reply = AgentReply(display_text, payload, plan=plan)
                 return None
 
             if event in ("end", "done"):
@@ -528,7 +528,9 @@ class AgentClient:
 
     def _normalize_response(self, text, *, user_id=None, plain=False):
         if plain and not self.response_path and text.strip():
-            return AgentReply(text.strip(), text)
+            plan = parse_plan_message(text.strip())
+            display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else text.strip()
+            return AgentReply(display_text, text, plan=plan)
         try:
             data = json.loads(text)
         except ValueError:
