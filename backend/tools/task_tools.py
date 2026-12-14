@@ -1,4 +1,4 @@
-"""三个任务 MCP 工具。
+"""六个任务 MCP 工具。
 
 工具名与语义保持不变（add_task / get_tasks / complete_task），
 只是返回值统一成 {success, data, message, error_code}。
