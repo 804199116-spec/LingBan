@@ -326,7 +326,7 @@ class AgentClientTests(unittest.TestCase):
             {"event": "end"},
         ]
         body = b"".join(
-            ("data: " + json.dumps(event, ensure_ascii=False) + "\\n\\n").encode("utf-8")
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
             for event in events
         )
         client = AgentClient(
@@ -380,7 +380,7 @@ class AgentClientTests(unittest.TestCase):
             {"event": "end"},
         ]
         body = b"".join(
-            ("data: " + json.dumps(event, ensure_ascii=False) + "\\n\\n").encode("utf-8")
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
             for event in events
         )
         client = AgentClient(
