@@ -295,6 +295,28 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(reply.plan, plan)
         self.assertEqual(reply.text, "已生成计划，请查看下方计划卡片。")
 
+    def test_plan_json_trailing_mood_marker_is_extracted(self):
+        plan = {
+            "plan_type": "study",
+            "title": "复习计划",
+            "overview": {"goal": "完成复习"},
+            "phases": [{"name": "基础阶段"}],
+            "tasks": [{"title": "整理知识点"}],
+        }
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            request_template={"message": "{message}"},
+            response_path="answer",
+        )
+        wrapped = {"message_type": "plan", "content": plan}
+        reply = client._normalize_response(
+            json.dumps({
+                "answer": json.dumps(wrapped, ensure_ascii=False) + "\n[[mood:happy]]"
+            }, ensure_ascii=False)
+        )
+        self.assertEqual(reply.plan["title"], "复习计划")
+        self.assertEqual(reply.mood, "happy")
+
     def test_sse_summary_response_normalizes_plan_json(self):
         plan = {
             "plan_type": "study",

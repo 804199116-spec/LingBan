@@ -78,4 +78,4 @@ GitHub 仓库无法替代 AgentArts 云端控制台操作；如果工具列表�
 - 普通文本最后一行：`[[mood:calm]]` / `[[mood:normal]]` / `[[mood:happy]]` / `[[mood:excited]]`；
 - `message_type="task_result"` JSON：顶层 `mood` 字段，`assistant_text` 不带标记。
 
-前端会从显示文本中移除标记，流式传输时也会暂存不完整标记，避免闪现。没有有效 mood 时默认为 `normal`。
+前端会从显示文本中移除标记，流式传输时也会暂存不完整标记（包括被拆开的开头括号），避免闪现。结构化计划支持外层 mood 字段或 JSON 后置标记。没有有效 mood 时默认为 `normal`。

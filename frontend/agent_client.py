@@ -147,11 +147,12 @@ def field(data, path):
 
 
 def parse_plan_message(text):
-    """Return a validated plan payload when text contains the agreed plan protocol."""
+    """Return a validated plan payload and preserve an optional mascot mood."""
     if not isinstance(text, str):
         return None
 
-    candidate = text.strip().lstrip("\ufeff")
+    display_source, marker_mood = split_mood(text)
+    candidate = display_source.strip().lstrip("\ufeff")
     fence = chr(96) * 3
     if candidate.startswith(fence):
         lines = candidate.splitlines()
@@ -166,10 +167,18 @@ def parse_plan_message(text):
 
     if not isinstance(payload, dict):
         return None
+    wrapper_mood = normalize_mood(payload.get("mood")) or marker_mood
     if payload.get("message_type") == "plan":
         payload = payload.get("content")
         if isinstance(payload, str):
-            return parse_plan_message(payload)
+            parsed = parse_plan_message(payload)
+            if parsed is not None and wrapper_mood:
+                parsed.setdefault("mood", wrapper_mood)
+            return parsed
+        if isinstance(payload, dict):
+            payload = dict(payload)
+            if wrapper_mood:
+                payload.setdefault("mood", wrapper_mood)
     if not isinstance(payload, dict):
         return None
 
@@ -185,9 +194,9 @@ def parse_plan_message(text):
         return None
     if "confirmation_required" in payload and not isinstance(payload["confirmation_required"], bool):
         return None
+    if wrapper_mood:
+        payload.setdefault("mood", wrapper_mood)
     return dict(payload)
-
-
 
 def complete_snapshot(data, user_id):
     """Accept a complete get_tasks(all) snapshot in legacy or phase-two format."""
@@ -576,7 +585,7 @@ class AgentClient:
                     plan = parse_plan_message(content.strip())
                     if plan is not None:
                         display_text = "已生成计划，请查看下方计划卡片。"
-                        mood = normalize_mood(event_mood) or "normal"
+                        mood = normalize_mood(plan.get("mood")) or normalize_mood(event_mood) or "normal"
                     else:
                         display_text, mood = split_mood(content.strip(), event_mood)
                     summary_reply = AgentReply(display_text, payload, plan=plan, mood=mood)
@@ -614,7 +623,7 @@ class AgentClient:
                             plan = parse_plan_message(content.strip())
                             if plan is not None:
                                 display_text = "已生成计划，请查看下方计划卡片。"
-                                mood = normalize_mood(event_mood) or "normal"
+                                mood = normalize_mood(plan.get("mood")) or normalize_mood(event_mood) or "normal"
                             else:
                                 display_text, mood = split_mood(content.strip(), event_mood)
                             summary_reply = AgentReply(display_text, payload, plan=plan, mood=mood)
@@ -713,7 +722,7 @@ class AgentClient:
             plan = parse_plan_message(text.strip())
             if plan is not None:
                 display_text = "已生成计划，请查看下方计划卡片。"
-                mood = "normal"
+                mood = normalize_mood(plan.get("mood")) or "normal"
             else:
                 display_text, mood = split_mood(text.strip())
             return AgentReply(display_text, text, plan=plan, mood=mood)
@@ -768,7 +777,7 @@ class AgentClient:
         plan = parse_plan_message(msg.strip())
         if plan is not None:
             display_text = "已生成计划，请查看下方计划卡片。"
-            mood = outer_mood or "normal"
+            mood = normalize_mood(plan.get("mood")) or outer_mood or "normal"
         else:
             display_text, mood = split_mood(msg.strip(), outer_mood)
         return AgentReply(display_text, data, tasks, warning, plan, mood)

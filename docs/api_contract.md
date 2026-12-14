@@ -420,4 +420,4 @@
 - 桌宠 mood：`calm / normal / happy / excited`；
 - 用户 emotion：`joy / sadness / anxiety / anger / tired / calm / uncertain`。
 
-普通文本回复最后一行使用 `[[mood:calm|normal|happy|excited]]` 中的一个完整标记。任务 JSON `message_type="task_result"` 则在顶层输出 `"mood": "happy"` 等字段，`assistant_text` 不带标记。前端会清除普通文本标记，并在流式输出中隐藏不完整标记；无效或缺失 mood 默认 `normal`。
+普通文本回复最后一行使用 `[[mood:calm|normal|happy|excited]]` 中的一个完整标记。任务 JSON `message_type="task_result"` 则在顶层输出 `"mood": "happy"` 等字段，`assistant_text` 不带标记。结构化计划 JSON 可在外层/计划对象提供 mood，或在完整 JSON 之后追加标记。前端会清除普通文本标记，并在流式输出中隐藏不完整标记（包括被拆开的开头括号）；无效或缺失 mood 默认 `normal`。
