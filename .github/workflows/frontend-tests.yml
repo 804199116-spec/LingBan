@@ -18,9 +18,10 @@ on:
 jobs:
   frontend-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     env:
       QT_QPA_PLATFORM: offscreen
+      PYTHONUNBUFFERED: "1"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -36,4 +37,5 @@ jobs:
         run: python -m pip install --upgrade pip PySide6
       - name: Run frontend regression tests
         working-directory: frontend
-        run: python -m unittest discover -s tests -v
+        run: |
+          python -u -c 'import faulthandler, unittest; faulthandler.dump_traceback_later(25, repeat=True); suite = unittest.defaultTestLoader.discover("tests"); result = unittest.TextTestRunner(verbosity=2).run(suite); faulthandler.cancel_dump_traceback_later(); raise SystemExit(not result.wasSuccessful())'

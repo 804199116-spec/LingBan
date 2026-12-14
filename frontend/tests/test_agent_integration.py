@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QDialog, QMessageBox
 
 from agent_client import AgentClient, AgentConfigurationError, AgentNetworkError, AgentReply, AgentTimeoutError
-from main import MessageBubble, PetWindow, PlanCardMessage
+from main import MessageBubble, PetWindow, PlanCardMessage, UserProfileDialog
 
 
 class Endpoint(BaseHTTPRequestHandler):
@@ -92,6 +92,8 @@ class IntegrationTests(unittest.TestCase):
         self.addCleanup(chat.close)
         chat.open_task_panel()
         chat.task_panel.close()
+        self.assertFalse(chat.user_profile_button.autoDefault())
+        self.assertFalse(chat.user_profile_button.isDefault())
         chat.input_edit.setText("我有哪些任务？")
         QTest.keyClick(chat.input_edit, Qt.Key.Key_Return)
         self.assertFalse(chat.send_btn.isEnabled())
@@ -104,7 +106,9 @@ class IntegrationTests(unittest.TestCase):
         self.wait_for(lambda: chat._agent_thread is None)
         self.assertEqual(len(self.server.calls), 1)
         _, sent, headers = self.server.calls[0]
-        self.assertEqual(sent, {"input": "我有哪些任务？", "uid": "fixture-user"})
+        self.assertEqual(sent, {
+            "input": "我有哪些任务？", "uid": "fixture-user"
+        })
         self.assertEqual({k.lower(): v for k, v in headers.items()}["x-api-key"], "fixture-only")
         self.assertNotIn("Authorization", headers)
         self.assertTrue(chat.send_btn.isEnabled())
@@ -136,6 +140,188 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("失败", chat.status_label.text())
         chat.close()
         pet.open_chat()
+
+    def test_user_profile_dialog_collects_only_explicit_fields(self):
+        dialog = UserProfileDialog("student_001")
+        dialog.segment_edit.setCurrentText("学生")
+        dialog.role_edit.setText("计算机专业学生")
+        dialog.knowledge_edit.setText("C++ 初学者")
+        dialog.interests_edit.setText("编程，桌宠、音乐")
+        dialog.preferences_edit.setText("先讲思路，再给代码框架")
+        values = dialog.values()
+        self.assertEqual(values["user_id"], "student_001")
+        self.assertEqual(values["profile"], {
+            "user_segment": "学生",
+            "role": "计算机专业学生",
+            "knowledge_level": "C++ 初学者",
+            "interaction_preferences": "先讲思路，再给代码框架",
+            "interests": ["编程", "桌宠", "音乐"],
+        })
+        self.assertEqual(dialog.action, "save")
+        dialog.close()
+
+    def test_profile_dialog_exposes_read_action(self):
+        dialog = UserProfileDialog("student_001")
+        dialog.read_button.click()
+        self.assertEqual(dialog.action, "read")
+        self.assertEqual(dialog.values()["user_id"], "student_001")
+        dialog.close()
+
+    def test_profile_dialog_local_preview_is_explicit_and_prefills_profile(self):
+        profile = {
+            "user_segment": "学生",
+            "role": "计算机专业学生",
+            "knowledge_level": "C++ 初学者",
+            "interests": ["编程", "人工智能"],
+            "interaction_preferences": "先讲思路，再给代码框架",
+        }
+        dialog = UserProfileDialog(
+            "student_001", profile=profile, local_preview=True
+        )
+        self.assertIn("本地预览", dialog.windowTitle())
+        self.assertEqual(dialog.segment_edit.currentText(), "学生")
+        self.assertEqual(dialog.role_edit.text(), "计算机专业学生")
+        self.assertEqual(dialog.knowledge_edit.text(), "C++ 初学者")
+        self.assertEqual(dialog.interests_edit.text(), "编程，人工智能")
+        self.assertEqual(
+            dialog.preferences_edit.text(), "先讲思路，再给代码框架"
+        )
+        self.assertEqual(dialog.read_button.text(), "查看本地画像")
+        self.assertEqual(dialog.findChildren(QLabel)[0].text().find("本地预览") >= 0, True)
+        dialog.close()
+
+    def test_local_profile_button_works_without_agentarts_and_keeps_data_in_memory(self):
+        clean_env = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith("AGENTARTS_")
+        }
+        with patch.dict(os.environ, clean_env, clear=True):
+            pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+        self.assertFalse(chat.agent_client.configured)
+        chat.agent_client.user_id = "preview_student_01"
+
+        def accept_local_dialog(dialog):
+            self.assertTrue(dialog.local_preview)
+            dialog.user_id_edit.setText("preview_student_02")
+            dialog.segment_edit.setCurrentText("学生")
+            dialog.role_edit.setText("计算机专业学生")
+            dialog.preferences_edit.setText("先讲思路，再给代码框架")
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(
+            UserProfileDialog, "exec", accept_local_dialog
+        ), patch.object(QMessageBox, "information") as info, \
+             patch.object(chat, "send_message") as send:
+            chat.user_profile_button.click()
+
+        self.assertEqual(chat.agent_client.user_id, "preview_student_02")
+        self.assertEqual(
+            chat._local_profile_preview["preview_student_02"],
+            {
+                "user_segment": "学生",
+                "role": "计算机专业学生",
+                "interaction_preferences": "先讲思路，再给代码框架",
+            },
+        )
+        self.assertEqual(chat.user_id_label.text(), "当前用户：preview_student_02")
+        info.assert_called_once()
+        send.assert_not_called()
+        self.assertIsNone(chat._agent_thread)
+
+    def test_switching_user_clears_old_chat_and_task_snapshot_before_profile_update(self):
+        pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+        chat.task_panel.apply_remote_tasks([
+            dict(task_id="student-task", title="学生的任务", priority="P1",
+                 status="pending", user_id="fixture-user")
+        ])
+        chat.add_message("user", "旧用户的私密消息")
+        chat.add_message("assistant", "旧用户的回答")
+        old_session = chat.agent_client.session_id
+
+        profile = {
+            "user_segment": "职场人士",
+            "role": "产品经理",
+            "knowledge_level": "熟悉项目管理",
+            "interests": ["项目管理", "效率"],
+        }
+        with patch.object(chat, "send_message") as send:
+            self.assertTrue(chat.apply_user_profile("worker_001", profile))
+
+        self.assertEqual(chat.agent_client.user_id, "worker_001")
+        self.assertNotEqual(chat.agent_client.session_id, old_session)
+        self.assertEqual(chat.user_id_label.text(), "当前用户：worker_001")
+        self.assertFalse(chat.task_panel.has_snapshot)
+        self.assertEqual(chat.task_panel.get_tasks(), [])
+        self.assertFalse(any(
+            "旧用户的私密消息" in bubble.text or "旧用户的回答" in bubble.text
+            for bubble in chat.findChildren(MessageBubble)
+        ))
+        self.assertTrue(any("已切换到用户 worker_001" in bubble.text
+                            for bubble in chat.findChildren(MessageBubble)))
+        send.assert_called_once()
+        prompt = chat.input_edit.text()
+        self.assertIn("update_user_profile", prompt)
+        self.assertIn("get_user_profile", prompt)
+        payload = json.loads(prompt.split("用户明确提供的画像字段：\n", 1)[1])
+        self.assertEqual(payload["user_segment"], "职场人士")
+        self.assertEqual(payload["role"], "产品经理")
+        self.assertEqual(payload["interests"], ["项目管理", "效率"])
+
+    def test_switching_user_without_profile_requests_read_only_lookup(self):
+        pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+        chat.task_panel.apply_remote_tasks([
+            dict(task_id="old-task", title="旧用户任务", priority="P1",
+                 status="pending", user_id="fixture-user")
+        ])
+
+        with patch.object(chat, "send_message") as send:
+            self.assertTrue(chat.apply_user_profile("worker_002", {}, read_only=True))
+
+        self.assertEqual(chat.agent_client.user_id, "worker_002")
+        self.assertFalse(chat.task_panel.has_snapshot)
+        self.assertEqual(chat.task_panel.get_tasks(), [])
+        prompt = chat.input_edit.text()
+        self.assertIn("get_user_profile", prompt)
+        self.assertNotIn("update_user_profile", prompt)
+        self.assertIn("不要更新、创建或删除画像", prompt)
+        send.assert_called_once()
+
+    def test_sse_mood_marker_updates_both_mascots_without_showing_marker(self):
+        events = [
+            {"event": "message", "content": "太棒了！[[mood:ha", "role": "assistant"},
+            {"event": "message", "content": "ppy]]", "role": "assistant"},
+            {"event": "summary_response", "content": "太棒了！[[mood:happy]]", "role": "assistant"},
+            {"event": "end"},
+        ]
+        self.server.content_type = "text/event-stream"
+        self.server.stream_chunks = [
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
+            for event in events
+        ]
+
+        pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+        chat.input_edit.setText("我完成了一个重要目标！")
+        chat.send_btn.click()
+        self.wait_for(lambda: chat._agent_thread is None)
+
+        bubbles = chat.findChildren(MessageBubble)
+        self.assertTrue(any(bubble.text == "太棒了！" for bubble in bubbles))
+        self.assertFalse(any("[[mood:" in bubble.text for bubble in bubbles))
+        self.assertEqual(chat.pet_window.emotion, "happy")
+        self.assertEqual(chat.preview.emotion, "happy")
+        self.assertEqual(chat.mood_label.text(), "当前心情：开心")
 
     def test_manual_emotion_change_does_not_add_chat_message(self):
         pet = PetWindow()
@@ -287,7 +473,9 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(chat.status_label.text(), chat.agent_client.mode_label)
 
         _, sent, headers = self.server.calls[0]
-        self.assertEqual(sent, {"input": "北京天气怎么样？", "uid": "fixture-user"})
+        self.assertEqual(sent, {
+            "input": "北京天气怎么样？", "uid": "fixture-user"
+        })
         normalized_headers = {key.lower(): value for key, value in headers.items()}
         self.assertIn("text/event-stream", normalized_headers["accept"])
 

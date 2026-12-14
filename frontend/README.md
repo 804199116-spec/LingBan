@@ -31,7 +31,7 @@ python -m venv .venv
 
 ```powershell
 $env:AGENTARTS_API_URL = "https://<gateway>/runtimes/<runtime-name>/invocations"
-$env:AGENTARTS_REQUEST_TEMPLATE_JSON = '{"query":"{message}"}'
+$env:AGENTARTS_REQUEST_TEMPLATE_JSON = '{"query":"{message}","uid":"{user_id}"}'
 $env:AGENTARTS_AUTH_HEADER = "Authorization"
 $env:AGENTARTS_AUTH_SCHEME = "Bearer"
 $env:AGENTARTS_USER_ID = "<与 AgentArts/MCP 数据一致的稳定用户 ID>"
@@ -39,7 +39,13 @@ $secureKey = Read-Host "请输入 AgentArts API Key" -AsSecureString
 $env:AGENTARTS_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Password
 ```
 
-不要将密钥写入代码、提交到 Git 或放入截图。AgentArts 的 MCP 工具必须使用与前端配置一致的稳定用户 ID。\n\n`AGENTARTS_USER_ID` 是当前桌面实例配置的用户身份。不同自然人必须使用不同且可信的 user_id；多人共用同一电脑时，需要登录/账号切换或可信网关身份映射，不能让模型自行猜测 user_id，也不要让不同用户共用一个静态 ID，否则画像和记忆会合并。
+不要将密钥写入代码、提交到 Git 或放入截图。AgentArts 的 MCP 工具必须使用与前端配置一致的稳定用户 ID。
+
+### 多用户画像切换
+
+聊天窗口顶部的“用户画像 / 切换用户”可以切换当前稳定 `user_id`，并填写用户群体、岗位、知识水平、学习/工作内容、兴趣、回答偏好和目标。对话框提供“读取当前画像”和“保存并应用”两个操作：读取只调用 `get_user_profile`，不会改写数据；保存只提交明确填写的字段，由 Agent 调用 `update_user_profile` 保存，再调用 `get_user_profile` 核实；留空字段不会覆盖已有画像。切换用户时会轮换 AgentArts session ID，并清除当前窗口旧用户的聊天记录和任务快照，防止不同用户的数据在界面中混用。
+
+客户端通过请求模板中的 `{user_id}` 占位符，把当前 ID 绑定到 AgentArts 工作流实际定义的入参（例如 `uid` 或 `user_id`），并同步发送 `X-Hw-Agentgateway-User-Id` 请求头。模板未绑定 `{user_id}` 时客户端会在发送前报配置错误，避免身份丢失。请确保 AgentArts Runtime 将该可信会话身份传给主 Agent / MCP 工具。切换仅用于开发和演示；`user_id` 本身不是登录认证。正式多人使用必须由登录系统或可信网关把已认证用户映射为 user_id，不能允许用户伪造他人 ID。\n\n`AGENTARTS_USER_ID` 是当前桌面实例配置的用户身份。不同自然人必须使用不同且可信的 user_id；多人共用同一电脑时，需要登录/账号切换或可信网关身份映射，不能让模型自行猜测 user_id，也不要让不同用户共用一个静态 ID，否则画像和记忆会合并。
 
 ## 远程任务操作约定
 

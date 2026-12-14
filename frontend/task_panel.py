@@ -634,6 +634,15 @@ class TaskPanel(QDialog):
             self.refresh()
             self.tasks_changed.emit()
 
+    def clear_remote_snapshot(self):
+        """Forget the previous user's remote snapshot before switching identity."""
+        if not self.remote:
+            return
+        self._remote_tasks = None
+        self.footer.setText("AgentArts 任务 · 等待当前用户的完整清单")
+        self.refresh()
+        self.tasks_changed.emit()
+
     def create_stat_card(self, name):
 
         card = QFrame()

@@ -248,13 +248,13 @@ def parse_task_result_message(text, user_id=None, fallback_mood=None):
     if not isinstance(text, str):
         return None
 
-    candidate = text.strip().lstrip("\\ufeff")
+    candidate = text.strip().lstrip("\ufeff")
     fence = chr(96) * 3
     if candidate.startswith(fence):
         lines = candidate.splitlines()
         if (len(lines) >= 3 and lines[-1].strip() == fence
                 and lines[0].strip().lower() in (fence, fence + "json")):
-            candidate = "\\n".join(lines[1:-1]).strip()
+            candidate = "\n".join(lines[1:-1]).strip()
 
     try:
         payload = json.loads(candidate)
@@ -377,6 +377,19 @@ class AgentClient:
     def mode_label(self):
         return "AgentArts 已配置" if self.configured else "本地演示 · 待配置 AgentArts"
 
+    def switch_user(self, user_id: str) -> bool:
+        """Switch the active profile namespace and start a fresh AgentArts session."""
+        candidate = user_id.strip() if isinstance(user_id, str) else ""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", candidate):
+            raise AgentConfigurationError(
+                "用户 ID 只能包含英文、数字、连字符和下划线，长度不超过 128"
+            )
+        if candidate == self.user_id:
+            return False
+        self.user_id = candidate
+        self.session_id = str(uuid.uuid4())
+        return True
+
     def _render(self, value, message, user_id, used_fields=None):
         context = {"message": message, "agent_id": self.agent_id, "user_id": user_id or self.user_id}
         if isinstance(value, dict):
@@ -413,6 +426,11 @@ class AgentClient:
             raise AgentConfigurationError("请求模板缺少 {message}，无法发送用户输入")
 
         effective_user_id = user_id or self.user_id
+        if effective_user_id and "user_id" not in used_fields:
+            raise AgentConfigurationError(
+                "多用户模式要求请求模板显式传递 {user_id}，"
+                "请使用 AgentArts 工作流实际定义的入参名，例如 uid: {user_id}"
+            )
         if not isinstance(self.session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.session_id):
             raise AgentConfigurationError("会话 ID 只能包含英文、数字、连字符和下划线，长度不超过 64")
         if effective_user_id and (
