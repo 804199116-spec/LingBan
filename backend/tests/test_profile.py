@@ -1,8 +1,11 @@
 """用户画像：无画像默认结构 / 局部更新 / 用户隔离 / 删除。"""
 
 import json
+import sqlite3
 
 import pytest
+
+from database.init_db import create_schema
 
 import services.profile_service as profile_service
 from database.models import ProfileUpdate
@@ -65,12 +68,77 @@ def test_update_profile_requires_a_field(conn):
 
 
 def test_profile_is_isolated_between_users(conn):
-    profile_service.update("u_001", ProfileUpdate(interests=["编程"]))
-    profile_service.update("u_002", ProfileUpdate(interests=["摄影"]))
+    profile_service.update(
+        "u_001",
+        ProfileUpdate(user_segment="学生", role="计算机专业学生", interests=["编程"]),
+    )
+    profile_service.update(
+        "u_002",
+        ProfileUpdate(user_segment="职场人士", role="产品经理", interests=["摄影"]),
+    )
 
-    assert profile_service.get("u_001")["profile"]["interests"] == ["编程"]
-    assert profile_service.get("u_002")["profile"]["interests"] == ["摄影"]
+    profile_one = profile_service.get("u_001")["profile"]
+    profile_two = profile_service.get("u_002")["profile"]
+    assert profile_one["user_segment"] == "学生"
+    assert profile_one["role"] == "计算机专业学生"
+    assert profile_one["interests"] == ["编程"]
+    assert profile_two["user_segment"] == "职场人士"
+    assert profile_two["role"] == "产品经理"
+    assert profile_two["interests"] == ["摄影"]
     assert profile_service.get("u_003")["exists"] is False
+
+
+def test_profile_segment_and_knowledge_fields_support_partial_updates(conn):
+    profile_service.update(
+        "u_001",
+        ProfileUpdate(
+            user_segment="学生",
+            role="计算机专业学生",
+            knowledge_level="C++ 初学者",
+            interaction_preferences="先讲思路，再给代码框架",
+        ),
+    )
+    updated = profile_service.update(
+        "u_001",
+        ProfileUpdate(knowledge_level="C++ 入门到进阶过渡"),
+    )["profile"]
+
+    assert updated["user_segment"] == "学生"
+    assert updated["role"] == "计算机专业学生"
+    assert updated["knowledge_level"] == "C++ 入门到进阶过渡"
+    assert updated["interaction_preferences"] == "先讲思路，再给代码框架"
+
+
+def test_create_schema_migrates_legacy_profile_table_without_losing_data():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        """CREATE TABLE user_profiles (
+            profile_id TEXT PRIMARY KEY NOT NULL,
+            user_id TEXT NOT NULL UNIQUE,
+            learning_work TEXT,
+            interests TEXT,
+            interaction_preferences TEXT,
+            goals TEXT,
+            last_source TEXT NOT NULL DEFAULT 'conversation',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )"""
+    )
+    connection.execute(
+        """INSERT INTO user_profiles
+           (profile_id, user_id, learning_work, last_source, created_at, updated_at)
+           VALUES ('profile_old', 'u_old', '旧画像数据', 'conversation', 'now', 'now')"""
+    )
+    create_schema(connection)
+    row = connection.execute(
+        "SELECT * FROM user_profiles WHERE user_id = 'u_old'"
+    ).fetchone()
+    columns = {item["name"] for item in connection.execute("PRAGMA table_info(user_profiles)")}
+    assert row["learning_work"] == "旧画像数据"
+    assert {"user_segment", "role", "knowledge_level"}.issubset(columns)
+    assert row["user_segment"] is None
+    connection.close()
 
 
 def test_interests_are_deduplicated(conn):

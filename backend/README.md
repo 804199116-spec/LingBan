@@ -33,7 +33,7 @@ pip install -r requirements.txt
 ## 启动
 
 ```powershell
-# 1) 建库 / 迁移（幂等，可反复执行；阶段二会新增三张表，不动已有数据）
+# 1) 建库 / 迁移（幂等，可反复执行；旧画像表会补充三列，不覆盖已有数据）
 .\.venv\Scripts\python.exe -m database.init_db
 # 成功输出：Database initialized successfully.
 
@@ -76,14 +76,14 @@ backend/
 │   ├── task_service.py         # 任务业务与 SQL
 │   ├── memory_store.py         # 记忆存储适配层（可换华为 Memory Store）
 │   ├── memory_service.py       # 记忆业务
-│   ├── profile_service.py      # 画像业务（局部更新）
+│   ├── profile_service.py      # 画像业务（按 user_id 隔离，支持群体/身份/知识水平）
 │   └── emotion_service.py      # 情绪业务（短期、限量、可清除）
 ├── database/
 │   ├── db.py                   # 连接与事务
 │   ├── init_db.py              # 建表 + 索引（幂等迁移）
 │   └── models.py               # Pydantic 校验模型
 ├── config/settings.py
-├── tests/                      # 72 项自动化测试（内存库）
+├── tests/                      # 74 项自动化测试（内存库）
 ├── .env.example
 └── requirements.txt
 ```
@@ -92,7 +92,7 @@ backend/
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests -q -s -p no:cacheprovider
-# 72 passed
+# 74 passed
 ```
 
 ## 常见问题

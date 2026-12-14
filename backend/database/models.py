@@ -207,6 +207,15 @@ class MemoryUpdate(BaseModel):
 class ProfileUpdate(BaseModel):
     """update_user_profile 的入参：局部更新。"""
 
+    user_segment: str | None = Field(
+        default=None, max_length=80, description="用户群体，例如学生、教师、职场人士；只记录用户明确提供的信息"
+    )
+    role: str | None = Field(
+        default=None, max_length=120, description="具体身份或岗位，例如计算机专业学生、软件工程师"
+    )
+    knowledge_level: str | None = Field(
+        default=None, max_length=160, description="相关领域的知识水平，例如 C++ 初学者；应按领域描述"
+    )
     learning_work: str | None = Field(
         default=None, max_length=500, description="当前学习方向、项目目标"
     )
@@ -218,7 +227,10 @@ class ProfileUpdate(BaseModel):
     )
     goals: str | None = Field(default=None, max_length=500, description="用户当前目标")
 
-    @field_validator("learning_work", "interaction_preferences", "goals")
+    @field_validator(
+        "user_segment", "role", "knowledge_level",
+        "learning_work", "interaction_preferences", "goals"
+    )
     @classmethod
     def _check_text(cls, value: str | None) -> str | None:
         return None if value is None else _require_text(value)

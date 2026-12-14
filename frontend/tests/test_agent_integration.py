@@ -151,6 +151,15 @@ class IntegrationTests(unittest.TestCase):
         mock_reply, _ = chat.build_mock_reply("我有点累")
         self.assertNotIn("切换", mock_reply)
 
+        # Verify the AgentReply mood drives both the floating pet and preview,
+        # without leaving queued scroll timers for other Qt tests.
+        with patch.object(chat, "scroll_to_bottom"):
+            chat._handle_agent_reply(AgentReply("这次做得很好！", {}, mood="happy"))
+        self.assertEqual(chat.mood_label.text(), "当前心情：开心")
+        self.assertEqual(chat.pet_window.emotion, "happy")
+        self.assertEqual(chat.preview.emotion, "happy")
+        self.assertNotIn("[[mood:", chat.findChildren(MessageBubble)[-1].text)
+
     def test_sse_plan_json_is_rendered_as_card_without_raw_json_bubble(self):
         plan = {
             "message_type": "plan",

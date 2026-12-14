@@ -19,6 +19,46 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 logger = logging.getLogger(__name__)
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+_MOOD_VALUES = ("calm", "normal", "happy", "excited")
+_MOOD_MARKERS = tuple(f"[[mood:{value}]]" for value in _MOOD_VALUES)
+_MOOD_MARKER_RE = re.compile(r"\[\[mood:(calm|normal|happy|excited)\]\]", re.IGNORECASE)
+
+
+def normalize_mood(value):
+    """Return a supported mascot mood, or None for unknown/untrusted values."""
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate in _MOOD_VALUES:
+            return candidate
+    return None
+
+
+def split_mood(text, fallback=None):
+    """Remove all mood markers from display text and choose JSON mood or last marker."""
+    source = text if isinstance(text, str) else ""
+    matches = list(_MOOD_MARKER_RE.finditer(source))
+    marker_mood = matches[-1].group(1).lower() if matches else None
+    mood = normalize_mood(fallback) or marker_mood or "normal"
+    clean = _MOOD_MARKER_RE.sub("", source).strip()
+    return clean, mood
+
+
+def split_stream_mood_fragment(text):
+    """Hide any trailing prefix of a mood marker, including split opening brackets."""
+    source = text if isinstance(text, str) else ""
+    lowered = source.lower()
+    pending_length = 0
+    for marker in _MOOD_MARKERS:
+        max_length = min(len(lowered), len(marker) - 1)
+        for length in range(max_length, 0, -1):
+            if lowered.endswith(marker[:length]):
+                pending_length = max(pending_length, length)
+                break
+    pending = source[-pending_length:] if pending_length else ""
+    if pending:
+        source = source[:-pending_length]
+    clean, _ = split_mood(source)
+    return clean, pending
 
 
 class AgentClientError(RuntimeError):
@@ -78,6 +118,7 @@ class AgentReply:
     tasks: list[dict] | None = None
     snapshot_warning: str = ""
     plan: dict | None = None
+    mood: str = "normal"
 
 
 @dataclass(frozen=True)
@@ -106,11 +147,14 @@ def field(data, path):
 
 
 def parse_plan_message(text):
-    """Return a validated plan payload when text contains the agreed plan protocol."""
+    """Return a validated plan payload and preserve an optional mascot mood."""
     if not isinstance(text, str):
         return None
 
-    candidate = text.strip().lstrip("\ufeff")
+    marker_matches = list(_MOOD_MARKER_RE.finditer(text))
+    marker_mood = marker_matches[-1].group(1).lower() if marker_matches else None
+    display_source = _MOOD_MARKER_RE.sub("", text)
+    candidate = display_source.strip().lstrip("\ufeff")
     fence = chr(96) * 3
     if candidate.startswith(fence):
         lines = candidate.splitlines()
@@ -125,10 +169,18 @@ def parse_plan_message(text):
 
     if not isinstance(payload, dict):
         return None
+    wrapper_mood = normalize_mood(payload.get("mood")) or marker_mood
     if payload.get("message_type") == "plan":
         payload = payload.get("content")
         if isinstance(payload, str):
-            return parse_plan_message(payload)
+            parsed = parse_plan_message(payload)
+            if parsed is not None and wrapper_mood:
+                parsed.setdefault("mood", wrapper_mood)
+            return parsed
+        if isinstance(payload, dict):
+            payload = dict(payload)
+            if wrapper_mood:
+                payload.setdefault("mood", wrapper_mood)
     if not isinstance(payload, dict):
         return None
 
@@ -144,9 +196,9 @@ def parse_plan_message(text):
         return None
     if "confirmation_required" in payload and not isinstance(payload["confirmation_required"], bool):
         return None
+    if wrapper_mood:
+        payload.setdefault("mood", wrapper_mood)
     return dict(payload)
-
-
 
 def complete_snapshot(data, user_id):
     """Accept a complete get_tasks(all) snapshot in legacy or phase-two format."""
@@ -191,7 +243,7 @@ def complete_snapshot(data, user_id):
     return [dict(row) for row in tasks]
 
 
-def parse_task_result_message(text, user_id=None):
+def parse_task_result_message(text, user_id=None, fallback_mood=None):
     """Extract assistant text and a full task snapshot from the task-result protocol."""
     if not isinstance(text, str):
         return None
@@ -242,6 +294,11 @@ def parse_task_result_message(text, user_id=None):
     if not isinstance(assistant_text, str) or not assistant_text.strip():
         assistant_text = "任务结果已返回。"
 
+    assistant_text, mood = split_mood(
+        assistant_text,
+        normalize_mood(payload.get("mood")) or normalize_mood(fallback_mood),
+    )
+
     snapshot = payload.get("task_snapshot")
     if isinstance(snapshot, str):
         try:
@@ -254,9 +311,10 @@ def parse_task_result_message(text, user_id=None):
         if tasks is None else ""
     )
     return {
-        "text": assistant_text.strip(),
+        "text": assistant_text,
         "tasks": tasks,
         "snapshot_warning": warning,
+        "mood": mood,
     }
 
 
@@ -511,18 +569,28 @@ class AgentClient:
                     content = json.dumps(content, ensure_ascii=False)
                 if not isinstance(content, str) or not content.strip():
                     raise AgentNetworkError("AgentArts summary_response 缺少最终回复文本")
-                task_result = parse_task_result_message(content.strip(), user_id or self.user_id)
+                event_mood = payload.get("mood")
+                if not event_mood and isinstance(payload.get("data"), dict):
+                    event_mood = payload["data"].get("mood")
+                task_result = parse_task_result_message(
+                    content.strip(), user_id or self.user_id, fallback_mood=event_mood
+                )
                 if task_result is not None:
                     summary_reply = AgentReply(
                         task_result["text"],
                         payload,
                         tasks=task_result["tasks"],
                         snapshot_warning=task_result["snapshot_warning"],
+                        mood=task_result["mood"],
                     )
                 else:
                     plan = parse_plan_message(content.strip())
-                    display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else content.strip()
-                    summary_reply = AgentReply(display_text, payload, plan=plan)
+                    if plan is not None:
+                        display_text = "已生成计划，请查看下方计划卡片。"
+                        mood = normalize_mood(plan.get("mood")) or normalize_mood(event_mood) or "normal"
+                    else:
+                        display_text, mood = split_mood(content.strip(), event_mood)
+                    summary_reply = AgentReply(display_text, payload, plan=plan, mood=mood)
                 return None
 
             if event == "workflow_finished":
@@ -536,21 +604,31 @@ class AgentClient:
                         raise AgentNetworkError(f"AgentArts 工作流执行失败：{_safe_error_summary(detail)}")
                     outputs = data.get("outputs")
                     content = outputs.get("responseContent") if isinstance(outputs, dict) else None
+                    event_mood = (
+                        outputs.get("mood") if isinstance(outputs, dict) else None
+                    ) or data.get("mood") or payload.get("mood")
                     if isinstance(content, dict):
                         content = json.dumps(content, ensure_ascii=False)
                     if isinstance(content, str) and content.strip():
-                        task_result = parse_task_result_message(content.strip(), user_id or self.user_id)
+                        task_result = parse_task_result_message(
+                            content.strip(), user_id or self.user_id, fallback_mood=event_mood
+                        )
                         if task_result is not None:
                             summary_reply = AgentReply(
                                 task_result["text"],
                                 payload,
                                 tasks=task_result["tasks"],
                                 snapshot_warning=task_result["snapshot_warning"],
+                                mood=task_result["mood"],
                             )
                         else:
                             plan = parse_plan_message(content.strip())
-                            display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else content.strip()
-                            summary_reply = AgentReply(display_text, payload, plan=plan)
+                            if plan is not None:
+                                display_text = "已生成计划，请查看下方计划卡片。"
+                                mood = normalize_mood(plan.get("mood")) or normalize_mood(event_mood) or "normal"
+                            else:
+                                display_text, mood = split_mood(content.strip(), event_mood)
+                            summary_reply = AgentReply(display_text, payload, plan=plan, mood=mood)
                 return None
 
             if event in ("end", "done"):
@@ -641,10 +719,15 @@ class AgentClient:
                     text,
                     tasks=task_result["tasks"],
                     snapshot_warning=task_result["snapshot_warning"],
+                    mood=task_result["mood"],
                 )
             plan = parse_plan_message(text.strip())
-            display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else text.strip()
-            return AgentReply(display_text, text, plan=plan)
+            if plan is not None:
+                display_text = "已生成计划，请查看下方计划卡片。"
+                mood = normalize_mood(plan.get("mood")) or "normal"
+            else:
+                display_text, mood = split_mood(text.strip())
+            return AgentReply(display_text, text, plan=plan, mood=mood)
         try:
             data = json.loads(text)
         except ValueError:
@@ -665,7 +748,15 @@ class AgentClient:
         if obj is None and isinstance(data, dict):
             obj = data.get("task_snapshot")
 
-        task_result = parse_task_result_message(msg.strip(), effective_user_id)
+        outer_mood = None
+        if isinstance(data, dict):
+            outer_mood = normalize_mood(data.get("mood"))
+            if outer_mood is None:
+                outer_mood = normalize_mood(field(data, "data.mood"))
+
+        task_result = parse_task_result_message(
+            msg.strip(), effective_user_id, fallback_mood=outer_mood
+        )
         if task_result is not None:
             tasks = task_result["tasks"]
             warning = task_result["snapshot_warning"]
@@ -680,10 +771,15 @@ class AgentClient:
                 data,
                 tasks=tasks,
                 snapshot_warning=warning,
+                mood=task_result["mood"],
             )
 
         tasks = complete_snapshot(obj, effective_user_id) if obj is not None else None
         warning = "未收到有效的完整任务清单，保留上一次显示。" if obj is not None and tasks is None else ""
         plan = parse_plan_message(msg.strip())
-        display_text = "已生成计划，请查看下方计划卡片。" if plan is not None else msg.strip()
-        return AgentReply(display_text, data, tasks, warning, plan)
+        if plan is not None:
+            display_text = "已生成计划，请查看下方计划卡片。"
+            mood = normalize_mood(plan.get("mood")) or outer_mood or "normal"
+        else:
+            display_text, mood = split_mood(msg.strip(), outer_mood)
+        return AgentReply(display_text, data, tasks, warning, plan, mood)

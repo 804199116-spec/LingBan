@@ -9,7 +9,8 @@
 - 任务管理中心显示 AgentArts 返回的完整任务快照，统计、筛选和操作状态与同一份数据源保持一致。
 - 远程任务支持新增、查询、完成、恢复、编辑和删除。编辑使用现有表单，删除需要二次确认；操作通过聊天请求交给 AgentArts 调用 MCP 工具，收到完整任务快照后再刷新界面，不做虚假乐观更新。
 - 左侧任务概览在快照未变化时不重建列表；快照变化时保留仍存在的选中任务和侧栏滚动位置，减少闪跳。
-- 手动切换桌宠心情只更新表情和标签，不向聊天记录插入状态消息。
+- Agent 普通回复末尾的 `[[mood:calm|normal|happy|excited]]`、任务 `task_result` JSON 的顶层 `mood`、计划 JSON 的 mood 均可驱动桌宠自动切换表情。
+- 流式传输时会暂存不完整 mood 标记（包括拆开的 `[`），避免标记闪现在聊天气泡；最终文本会移除标记，无效或缺失 mood 默认为 normal。\n- 手动切换桌宠心情仍只更新表情和标签，不向聊天记录插入状态消息。
 - 桌宠预览和悬浮窗共用同一套等比例纸团轮廓。
 
 ## 启动（Windows PowerShell）
@@ -38,7 +39,7 @@ $secureKey = Read-Host "请输入 AgentArts API Key" -AsSecureString
 $env:AGENTARTS_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Password
 ```
 
-不要将密钥写入代码、提交到 Git 或放入截图。AgentArts 的 MCP 工具必须使用与前端配置一致的稳定用户 ID。
+不要将密钥写入代码、提交到 Git 或放入截图。AgentArts 的 MCP 工具必须使用与前端配置一致的稳定用户 ID。\n\n`AGENTARTS_USER_ID` 是当前桌面实例配置的用户身份。不同自然人必须使用不同且可信的 user_id；多人共用同一电脑时，需要登录/账号切换或可信网关身份映射，不能让模型自行猜测 user_id，也不要让不同用户共用一个静态 ID，否则画像和记忆会合并。
 
 ## 远程任务操作约定
 
@@ -67,7 +68,7 @@ Pop-Location
 Remove-Item Env:QT_QPA_PLATFORM
 ```
 
-当前 GitHub Actions 回归覆盖桌面启动、AgentClient JSON/SSE、聊天增量气泡、任务快照、远程任务操作、任务概览稳定刷新和桌宠几何绘制。以 PR 最新 commit 的 Actions 结果为准。
+当前 GitHub Actions 回归覆盖桌面启动、AgentClient JSON/SSE、普通回复 mood 标记、task_result/计划 mood、流式标记缓冲、自动表情联动、聊天增量气泡、任务快照、远程任务操作、任务概览稳定刷新和桌宠几何绘制。以 PR 最新 commit 的 Actions 结果为准。
 
 ## 当前验收边界
 

@@ -10,6 +10,8 @@
     .\\.venv\\Scripts\\python.exe -c "import sqlite3;s=sqlite3.connect('data/lingban.db');d=sqlite3.connect('data/lingban.backup.db');s.backup(d);d.close();print('backup done')"
 """
 
+import sqlite3
+
 from database import db
 
 SCHEMA_TASKS = """
@@ -62,6 +64,9 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     interests TEXT,
     interaction_preferences TEXT,
     goals TEXT,
+    user_segment TEXT,
+    role TEXT,
+    knowledge_level TEXT,
     last_source TEXT NOT NULL DEFAULT 'conversation',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -102,10 +107,22 @@ INDEXES = (
 )
 
 
+def migrate_user_profiles(connection) -> None:
+    """为已有 user_profiles 表补充画像字段；只增列，不覆盖或删除旧数据。"""
+    existing = {
+        row["name"] if isinstance(row, sqlite3.Row) else row[1]
+        for row in connection.execute("PRAGMA table_info(user_profiles)")
+    }
+    for column in ("user_segment", "role", "knowledge_level"):
+        if column not in existing:
+            connection.execute(f"ALTER TABLE user_profiles ADD COLUMN {column} TEXT")
+
+
 def create_schema(connection) -> None:
-    """在给定连接上建表建索引，供 init_db 和测试复用。"""
+    """在给定连接上建表、执行幂等迁移并建索引。"""
     for statement in TABLES:
         connection.execute(statement)
+    migrate_user_profiles(connection)
     for statement in INDEXES:
         connection.execute(statement)
 

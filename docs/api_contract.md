@@ -244,6 +244,9 @@
     "profile": {
       "profile_id": null,
       "user_id": "u_002",
+      "user_segment": null,
+      "role": null,
+      "knowledge_level": null,
       "learning_work": null,
       "interests": [],
       "interaction_preferences": null,
@@ -261,7 +264,7 @@
 ## `update_user_profile`
 
 ```json
-{"properties":{"user_id":{"type":"string","minLength":1},"learning_work":{"anyOf":[{"type":"string","maxLength":500},{"type":"null"}],"default":null},"interests":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}],"default":null,"description":"字符串数组，最多 20 项"},"interaction_preferences":{"anyOf":[{"type":"string","maxLength":500},{"type":"null"}],"default":null},"goals":{"anyOf":[{"type":"string","maxLength":500},{"type":"null"}],"default":null},"source":{"type":"string","maxLength":100,"default":"conversation"}},"required":["user_id"],"type":"object"}
+{"properties":{"user_id":{"type":"string","minLength":1},"user_segment":{"anyOf":[{"type":"string","maxLength":80},{"type":"null"}],"default":null,"description":"用户群体，仅记录明确自述"},"role":{"anyOf":[{"type":"string","maxLength":120},{"type":"null"}],"default":null,"description":"具体身份或岗位"},"knowledge_level":{"anyOf":[{"type":"string","maxLength":160},{"type":"null"}],"default":null,"description":"领域知识水平"},"learning_work":{"anyOf":[{"type":"string","maxLength":500},{"type":"null"}],"default":null},"interests":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}],"default":null,"description":"字符串数组，最多 20 项"},"interaction_preferences":{"anyOf":[{"type":"string","maxLength":500},{"type":"null"}],"default":null},"goals":{"anyOf":[{"type":"string","maxLength":500},{"type":"null"}],"default":null},"source":{"type":"string","maxLength":100,"default":"conversation"}},"required":["user_id"],"type":"object"}
 ```
 
 成功（真实输出，只传了 interests）：
@@ -274,6 +277,9 @@
     "profile": {
       "profile_id": "profile_5a147cf29d06440abeef7f6033589c1c",
       "user_id": "u_001",
+      "user_segment": "学生",
+      "role": "计算机专业学生",
+      "knowledge_level": "C++ 初学者",
       "learning_work": null,
       "interests": ["编程", "桌宠"],
       "interaction_preferences": null,
@@ -288,7 +294,10 @@
 }
 ```
 
-- **局部更新**：只传 `goals` 时，`interests` 等字段保持原值（已测试）；
+- **局部更新**：只传某一字段时，其他画像字段保持原值（已测试）；
+- `user_segment`、`role`、`knowledge_level` 用于区分用户群体、具体身份和领域知识水平；均为可选自由文本，分别限制 80/120/160 字；
+- 画像始终以 `user_id` 隔离，一个稳定用户 ID 对应一份画像；不同用户不会共享；
+- 只保存用户明确表达或确认的信息，不根据年龄、性别、职业等线索擅自推断；
 - `interests` 会去重、去空白，最多 20 项；
 - 每次成功更新都会刷新 `updated_at` 和 `last_source`。
 
@@ -392,3 +401,23 @@
 4. 用户明显表达偏好/目标：`update_user_profile`（只传变化字段）
 5. 情绪分析后：`save_emotion_state`；不要据此固化人格
 6. 用户要纠错/删除：`update_memory` / `delete_memory` / `delete_user_profile` / `clear_emotion_state`
+
+
+---
+
+# 六、AgentArts 个性化与桌宠 mood 输出约定
+
+用户画像以可信 `user_id` 为唯一归属，一个用户 ID 对应一份画像。AgentArts 新会话先调用 `get_user_profile` 和 `get_recent_emotion`；仅在当前问题需要回忆时调用 `search_memory`。所有调用必须使用当前会话同一可信 user_id，不得由模型编造，也不得跨用户复用画像或记忆。
+
+画像扩展字段：
+- `user_segment`：学生、教师、职场人士等用户群体；
+- `role`：具体身份或岗位；
+- `knowledge_level`：相关领域知识水平。
+
+这些字段只用于调整讲解深度、术语和示例；只保存用户明确表达或确认的信息。完整 AgentArts 提示词和输出示例见 [`agent/个性化画像与情绪表情协议.md`](../agent/个性化画像与情绪表情协议.md)。
+
+前端桌宠 mood 与后端用户 emotion 是两套不同枚举：
+- 桌宠 mood：`calm / normal / happy / excited`；
+- 用户 emotion：`joy / sadness / anxiety / anger / tired / calm / uncertain`。
+
+普通文本回复最后一行使用 `[[mood:calm|normal|happy|excited]]` 中的一个完整标记。任务 JSON `message_type="task_result"` 则在顶层输出 `"mood": "happy"` 等字段，`assistant_text` 不带标记。结构化计划 JSON 可在外层/计划对象提供 mood，或在完整 JSON 之后追加标记。前端会清除普通文本标记，并在流式输出中隐藏不完整标记（包括被拆开的开头括号）；无效或缺失 mood 默认 `normal`。
