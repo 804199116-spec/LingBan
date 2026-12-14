@@ -1,0 +1,77 @@
+# LingBan 桌面端（成员 B）
+
+## 当前实现
+
+- PySide6 桌宠悬浮窗、聊天窗口和任务管理中心。
+- 本地演示任务保存在 `%LOCALAPPDATA%\\LingBan\\tasks_demo.json`，与远程 AgentArts 任务严格隔离。
+- `AgentClient` 通过进程环境变量接入 AgentArts；未配置时明确进入本地演示模式。
+- 支持普通 JSON/文本响应与 SSE 流式响应；结构化计划只显示为只读预览，不伪装成已入库任务。
+- 任务管理中心显示 AgentArts 返回的完整任务快照，统计、筛选和操作状态与同一份数据源保持一致。
+- 远程任务支持新增、查询、完成、恢复、编辑和删除。编辑使用现有表单，删除需要二次确认；操作通过聊天请求交给 AgentArts 调用 MCP 工具，收到完整任务快照后再刷新界面，不做虚假乐观更新。
+- 左侧任务概览在快照未变化时不重建列表；快照变化时保留仍存在的选中任务和侧栏滚动位置，减少闪跳。
+- 手动切换桌宠心情只更新表情和标签，不向聊天记录插入状态消息。
+- 桌宠预览和悬浮窗共用同一套等比例纸团轮廓。
+
+## 启动（Windows PowerShell）
+
+在仓库根目录执行：
+
+```powershell
+python -m venv .venv
+.\\.venv\\Scripts\\python.exe -m pip install PySide6
+.\\.venv\\Scripts\\python.exe -m frontend.main
+```
+
+未配置 AgentArts 时会显示“本地演示”标识，不会伪装成真实智能体响应。
+
+## AgentArts 配置
+
+配置模板见 [`.env.example`](.env.example)。在启动灵伴的同一个 PowerShell 窗口设置环境变量：
+
+```powershell
+$env:AGENTARTS_API_URL = "https://<gateway>/runtimes/<runtime-name>/invocations"
+$env:AGENTARTS_REQUEST_TEMPLATE_JSON = '{"query":"{message}"}'
+$env:AGENTARTS_AUTH_HEADER = "Authorization"
+$env:AGENTARTS_AUTH_SCHEME = "Bearer"
+$env:AGENTARTS_USER_ID = "<与 AgentArts/MCP 数据一致的稳定用户 ID>"
+$secureKey = Read-Host "请输入 AgentArts API Key" -AsSecureString
+$env:AGENTARTS_API_KEY = [System.Net.NetworkCredential]::new("", $secureKey).Password
+```
+
+不要将密钥写入代码、提交到 Git 或放入截图。AgentArts 的 MCP 工具必须使用与前端配置一致的稳定用户 ID。
+
+## 远程任务操作约定
+
+| 操作 | 前端行为 | AgentArts 必须调用 |
+|---|---|---|
+| 新建 | 打开聊天并准备创建任务草稿 | `add_task` |
+| 查询 | 准备查询全部任务的请求 | `get_tasks(status="all")` |
+| 完成 | 准备带 task_id 的操作请求 | `complete_task` |
+| 恢复 | 准备带 task_id 的操作请求 | `restore_task` |
+| 编辑 | 打开表单并提交局部 changes | `update_task` |
+| 删除 | 二次确认后准备删除请求 | `delete_task` |
+
+每次成功变更后，AgentArts 都必须再次调用 `get_tasks(status="all")`，并按 `agent/README.md` 的 `task_result` 协议返回完整快照。前端只在收到完整、校验通过的快照后更新列表。操作失败时应明确告知，不得声称已保存。
+
+新增的 `update_task`、`delete_task`、`restore_task` 已写入仓库后端；后端部署更新后，成员 A 需要在 AgentArts 控制台刷新/重新绑定 MCP 工具列表。GitHub 合并不会自动更新云端 AgentArts 配置。
+
+## 自动化测试
+
+从仓库根目录运行：
+
+```powershell
+$env:QT_QPA_PLATFORM = 'offscreen'
+Push-Location frontend
+..\\.venv\\Scripts\\python.exe -m unittest discover -s tests -v
+Pop-Location
+Remove-Item Env:QT_QPA_PLATFORM
+```
+
+当前 GitHub Actions 回归覆盖桌面启动、AgentClient JSON/SSE、聊天增量气泡、任务快照、远程任务操作、任务概览稳定刷新和桌宠几何绘制。以 PR 最新 commit 的 Actions 结果为准。
+
+## 当前验收边界
+
+- 已有 Windows 桌面运行截图显示 AgentArts 完整任务快照（2 条任务）的任务面板展示。
+- GitHub 前端自动化测试使用本机模拟 AgentArts，不包含真实 API Key。
+- 远程编辑/删除/恢复需要更新后的 MCP 服务部署，并由成员 A 刷新 AgentArts 工具列表后完成真实云端验收。
+- 计划卡片仍为只读预览；计划批量写入任务需要 AgentArts 工作流与后端接口进一步约定。

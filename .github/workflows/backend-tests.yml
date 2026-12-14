@@ -1,0 +1,38 @@
+name: Backend tests
+
+on:
+  push:
+    branches:
+      - member-b-desktop
+      - main
+    paths:
+      - "backend/**"
+      - "docs/api_contract.md"
+      - ".github/workflows/backend-tests.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "docs/api_contract.md"
+      - ".github/workflows/backend-tests.yml"
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Run backend regression tests
+        working-directory: backend
+        run: python -m pytest tests -q -s -p no:cacheprovider

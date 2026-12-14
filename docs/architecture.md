@@ -55,7 +55,7 @@
 | MCP 操作 | 何时发生 | 返回什么 |
 |---|---|---|
 | `initialize` | Agent 首次连接 | `serverInfo.name = "LingBan"`、instructions（含工具分组说明） |
-| `tools/list` | Agent 启动 / 需要工具时 | **13 个**工具的 `name` + `description` + `inputSchema` |
+| `tools/list` | Agent 启动 / 需要工具时 | **16 个**工具的 `name` + `description` + `inputSchema` |
 | `tools/call` | 大模型决定用某个工具 | 统一结构 `{success, data, message, error_code}` |
 
 关键点：平台不是按 Python 函数名调用的，而是按 `tools/list` 里的 JSON Schema 构造参数。
@@ -81,7 +81,7 @@ main.py                     ← 传输层：HTTP、路径 /mcp、API Key 中间�
 
 1. **换存储不改业务**：接华为 Memory Store 只改 `get_memory_store()`；
 2. **故障隔离**：记忆服务挂了，`add_task` 等任务工具仍可用（有测试覆盖）；
-3. **返回结构统一**：`response.py` 一处定义，13 个工具和 MCP 框架的错误兜底共用。
+3. **返回结构统一**：`response.py` 一处定义，16 个工具和 MCP 框架的错误兜底共用。
 
 ## 安全边界
 
@@ -98,6 +98,6 @@ main.py                     ← 传输层：HTTP、路径 /mcp、API Key 中间�
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| 第一阶段 | 任务增/查/完 + MCP 接入 AgentArts + SQLite 持久化 | ✅ 后端完成，待平台联调 |
+| 第一阶段 | 任务增/查/完/改/删/恢复 + MCP 接入 AgentArts + SQLite 持久化 | ✅ 后端完成，待平台联调 |
 | 第二阶段 | 长期记忆、用户画像、情绪状态 + 统一返回结构 | ✅ 后端完成 |
 | 第三阶段 | 语义检索（Memory Store / 向量）、主动提醒规则、数据统计 | 未开始 |

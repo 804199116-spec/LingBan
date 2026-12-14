@@ -9,7 +9,7 @@ from typing import Annotated
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from database.models import Priority, StatusFilter, TaskCreate
+from database.models import Priority, StatusFilter, TaskCreate, TaskUpdate
 from services import task_service
 from services.response import ok, safe
 
@@ -77,5 +77,57 @@ def register_tools(mcp: FastMCP) -> None:
             lambda: ok(
                 {"task": task_service.complete_task(user_id, task_id)},
                 "任务已完成",
+            )
+        )
+
+
+    @mcp.tool(
+        name="update_task",
+        description="局部更新当前用户的任务。changes 仅传需要修改的字段；deadline 或 estimated_minutes 显式传 null 可清空。",
+    )
+    def update_task(
+        user_id: Annotated[str, Field(min_length=1, description="用户 ID")],
+        task_id: Annotated[str, Field(min_length=1, description="任务 ID")],
+        changes: Annotated[
+            dict[str, str | int | None],
+            Field(description="需要更新的字段对象：title、description、priority、deadline、estimated_minutes；只传要改的字段"),
+        ],
+    ) -> dict:
+        """局部更新任务，不允许跨用户修改。"""
+        return safe(
+            lambda: ok(
+                {"task": task_service.update_task(
+                    user_id, task_id, TaskUpdate.model_validate(changes)
+                )},
+                "任务更新成功",
+            )
+        )
+
+    @mcp.tool(
+        name="delete_task",
+        description="永久删除当前用户指定任务。删除不可撤销；必须确认用户明确要求删除。",
+    )
+    def delete_task(
+        user_id: Annotated[str, Field(min_length=1, description="用户 ID")],
+        task_id: Annotated[str, Field(min_length=1, description="任务 ID")],
+    ) -> dict:
+        """永久删除任务，不能删除其他用户的任务。"""
+        return safe(
+            lambda: ok(task_service.delete_task(user_id, task_id), "任务已删除")
+        )
+
+    @mcp.tool(
+        name="restore_task",
+        description="将当前用户已完成的任务恢复为待完成，清空 completed_at。",
+    )
+    def restore_task(
+        user_id: Annotated[str, Field(min_length=1, description="用户 ID")],
+        task_id: Annotated[str, Field(min_length=1, description="任务 ID")],
+    ) -> dict:
+        """恢复任务为待完成状态。"""
+        return safe(
+            lambda: ok(
+                {"task": task_service.restore_task(user_id, task_id)},
+                "任务已恢复为待完成",
             )
         )

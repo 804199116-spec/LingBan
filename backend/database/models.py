@@ -7,7 +7,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # ---------------------------------------------------------------- 枚举与常量
 
@@ -83,6 +83,46 @@ class TaskCreate(BaseModel):
     @classmethod
     def _check_deadline(cls, value: str | None) -> str | None:
         return normalize_deadline(value)
+
+
+class TaskUpdate(BaseModel):
+    """update_task 的局部更新入参；未提供字段保持原值，显式 null 可清空可选字段。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, description="新标题，不能为 null")
+    description: str | None = Field(default=None, max_length=2000, description="新描述；null 表示清空")
+    priority: Priority | None = Field(default=None, description="新优先级：P0/P1/P2")
+    deadline: str | None = Field(default=None, description="新截止时间；null 表示清空，非 null 必须为带时区 ISO 8601")
+    estimated_minutes: int | None = Field(default=None, gt=0, description="新预计耗时；null 表示清空")
+
+    @field_validator("title")
+    @classmethod
+    def _check_title(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("title 不能为 null")
+        return _require_text(value, "标题")
+
+    @field_validator("description")
+    @classmethod
+    def _check_description(cls, value: str | None) -> str:
+        return "" if value is None else value.strip()
+
+    @field_validator("priority")
+    @classmethod
+    def _check_priority(cls, value: Priority | None) -> Priority:
+        if value is None:
+            raise ValueError("priority 不能为 null")
+        return value
+
+    @field_validator("deadline")
+    @classmethod
+    def _check_deadline(cls, value: str | None) -> str | None:
+        return normalize_deadline(value)
+
+    def changes(self) -> dict:
+        """只返回调用方显式传入的字段，保留用于清空的 null。"""
+        return self.model_dump(exclude_unset=True)
 
 
 class TaskOut(BaseModel):

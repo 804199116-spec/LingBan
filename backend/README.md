@@ -1,7 +1,7 @@
 # LingBan 后端（第二版）
 
 基于 MCP 协议的任务 + 长期记忆 + 用户画像 + 情绪状态服务。
-AgentArts 通过 `tools/list` 发现 13 个工具，通过 `tools/call` 调用，真实读写 SQLite。
+AgentArts 通过 `tools/list` 发现 16 个工具，通过 `tools/call` 调用，真实读写 SQLite。
 **不是普通 REST API。**
 
 ## 环境要求
@@ -53,7 +53,7 @@ pip install -r requirements.txt
 | 传输协议 | **Streamable HTTP** |
 | 入口路径 | `/mcp` |
 | 鉴权 | `Authorization: Bearer <MCP_API_KEY>` 或 `X-API-Key` |
-| 工具数量 | **13 个**（任务 3 + 记忆 4 + 画像 3 + 情绪 3） |
+| 工具数量 | **16 个**（任务 3 + 记忆 4 + 画像 3 + 情绪 3） |
 | 返回结构 | 统一 `{success, data, message, error_code}` |
 | 启停 | `python main.py` 启动，`Ctrl+C` 停止；数据已落盘 |
 
@@ -67,7 +67,7 @@ backend/
 ├── demo_flow.py                # 本地演示：扮演 AgentArts 走完 16 步
 ├── server/mcp_server.py        # LingBanFastMCP 实例 + 工具注册 + 统一错误兜底
 ├── tools/
-│   ├── task_tools.py           # 任务 3 个工具
+│   ├── task_tools.py           # 任务 6 个工具
 │   ├── memory_tools.py         # 记忆 4 个工具
 │   ├── profile_tools.py        # 画像 3 个工具
 │   └── emotion_tools.py        # 情绪 3 个工具
@@ -83,7 +83,7 @@ backend/
 │   ├── init_db.py              # 建表 + 索引（幂等迁移）
 │   └── models.py               # Pydantic 校验模型
 ├── config/settings.py
-├── tests/                      # 67 项自动化测试（内存库）
+├── tests/                      # 72 项自动化测试（内存库）
 ├── .env.example
 └── requirements.txt
 ```
@@ -92,7 +92,7 @@ backend/
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests -q -s -p no:cacheprovider
-# 67 passed
+# 72 passed
 ```
 
 ## 常见问题

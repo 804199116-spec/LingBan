@@ -32,9 +32,9 @@ docs/
 
 | 能力 | 依赖 | 当前状态 |
 |---|---|---|
-| 任务三件套 add/get/complete | MCP 后端 | ✅ 可用（3 工具） |
-| 记忆 save/get/update | 后端需合并 `backend-memory-patch` | ⏳ 待后端升级 |
-| 画像 create/get/update/delete | 同上 | ⏳ 待后端升级 |
+| 任务六工具 add/get/complete/update/delete/restore | MCP 后端 | ✅ 仓库已实现（6 工具）；部署后需刷新工具列表 |
+| 记忆 save/search/update/delete | MCP 后端第二阶段 | ✅ 已在 main 实现（4 工具） |
+| 画像 get/update/delete | MCP 后端第二阶段 | ✅ 已在 main 实现（3 工具） |
 | 计划结构化输出 + 预览 | 无（工作流内 LLM） | ✅ 可用 |
 | 主动提醒 | 后端定时调度 + 候选接口 | ⏳ 后端未实现 |
 
@@ -50,3 +50,26 @@ docs/
 
 - 计划协议 V1 字段定义见 `docs/agent-端配置说明.md`；前端如需消费结构化计划，可解析工作流输出（当前端输出的是 Markdown 预览）。
 - 任务/记忆/画像的 MCP 参数与返回结构，以 `backend-memory-patch/README.md` 为准。
+
+
+## 六、桌面端任务操作联调（成员 B）
+
+桌面端任务管理中心的“完成 / 恢复 / 编辑 / 删除”操作会生成带真实 `task_id` 的聊天请求。AgentArts 必须调用对应 MCP 工具，而不是只回复口头确认：
+
+| 桌面端操作 | MCP 工具 | 成功后的下一步 |
+|---|---|---|
+| 完成 | `complete_task` | 调用 `get_tasks(status="all")` |
+| 恢复 | `restore_task` | 调用 `get_tasks(status="all")` |
+| 编辑 | `update_task` | 调用 `get_tasks(status="all")` |
+| 删除 | `delete_task` | 调用 `get_tasks(status="all")` |
+
+编辑请求中的 `changes` 只包含表单字段；`deadline`、`estimated_minutes` 显式为 `null` 表示清空。删除为永久删除，桌面端已先执行二次确认。
+
+**重要部署步骤：**
+1. 将更新后的后端部署到 MCP 服务地址，并重启服务。
+2. 在 AgentArts 控制台刷新/重新绑定 `LingBan_Task_mcp`，确认上述三个新工具出现在工具列表中。
+3. AgentArts 调用工具时必须使用当前会话的稳定 `user_id`，与前端 `AGENTARTS_USER_ID` 及 MCP 数据中的用户标识保持一致。
+4. 每次任务变更成功后，再调用 `get_tasks(status="all")`，并以完整快照输出 `message_type="task_result"`、`assistant_text`、`task_snapshot`。工具失败时不得口头声称成功。
+5. 使用 Windows 客户端分别验证完成、恢复、编辑、删除，并检查任务面板和左侧概览同步刷新。
+
+GitHub 仓库无法替代 AgentArts 云端控制台操作；如果工具列表未刷新，桌面端仍能生成操作草稿，但云端操作会因工具不可用而失败。
