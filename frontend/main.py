@@ -236,6 +236,164 @@ class MessageBubble(QWidget):
 
 
 
+class PlanCardMessage(QWidget):
+    """Read-only preview for a structured Agent plan; never pretends it is saved."""
+
+    def __init__(self, plan: dict, timestamp: str):
+        super().__init__()
+        self.plan = plan
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 4, 0, 4)
+        outer.setSpacing(6)
+
+        time_label = QLabel(timestamp)
+        time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        time_label.setStyleSheet("color: #A49AB8; font-size: 11px;")
+        outer.addWidget(time_label)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(4, 0, 4, 0)
+        row.setSpacing(9)
+
+        avatar = QLabel("灵")
+        avatar.setFixedSize(34, 34)
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        avatar.setStyleSheet("""
+            background: #EDE5FF;
+            color: #7258B5;
+            border-radius: 17px;
+            font-size: 13px;
+            font-weight: 700;
+        """)
+
+        card = QFrame()
+        card.setObjectName("PlanMessageCard")
+        card.setMaximumWidth(640)
+        card.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        card.setStyleSheet("""
+            QFrame#PlanMessageCard {
+                background: white;
+                border: 1px solid #E8E0F7;
+                border-radius: 16px;
+                border-top-left-radius: 5px;
+            }
+            QFrame#PlanSection {
+                background: #FAF8FF;
+                border: 1px solid #EEE7FA;
+                border-radius: 11px;
+            }
+        """)
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(15, 13, 15, 13)
+        card_layout.setSpacing(10)
+
+        header = QHBoxLayout()
+        title = QLabel(self._display(plan.get("title"), "计划预览"))
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setWordWrap(True)
+        title.setStyleSheet("font-size: 17px; font-weight: 700; color: #493C67;")
+        state = QLabel("计划预览 · 待确认" if plan.get("confirmation_required", True) else "计划预览")
+        state.setTextFormat(Qt.TextFormat.PlainText)
+        state.setStyleSheet("""
+            background: #F2EBFF;
+            color: #765DB8;
+            border-radius: 9px;
+            padding: 4px 8px;
+            font-size: 11px;
+        """)
+        header.addWidget(title, 1)
+        header.addWidget(state, 0, Qt.AlignmentFlag.AlignTop)
+        card_layout.addLayout(header)
+
+        overview = plan.get("overview", {})
+        overview_lines = [
+            "目标：" + self._display(overview.get("goal")),
+            "日期：" + self._display(overview.get("start_date")) + " 至 " + self._display(overview.get("end_date")),
+            "每日投入：" + self._display(overview.get("daily_minutes")) + " 分钟",
+            "预计总时长：" + self._display(overview.get("total_minutes")) + " 分钟",
+        ]
+        assumptions = overview.get("assumptions")
+        if isinstance(assumptions, list) and assumptions:
+            overview_lines.append("待确认：" + self._display(assumptions))
+        self._add_section(card_layout, "一、总体规划", "\n".join(overview_lines))
+
+        phase_blocks = []
+        for index, phase in enumerate(plan.get("phases", []), 1):
+            phase_lines = [
+                f"{index}. {self._display(phase.get('name'), '阶段 ' + str(index))}",
+                "时间：" + self._display(phase.get("start_date")) + " 至 " + self._display(phase.get("end_date")),
+                "阶段目标：" + self._display(phase.get("goal")),
+            ]
+            topics = phase.get("topics")
+            if isinstance(topics, list) and topics:
+                phase_lines.append("主题：" + self._display(topics))
+            phase_blocks.append("\n".join(phase_lines))
+        self._add_section(
+            card_layout,
+            "二、阶段安排",
+            "\n\n".join(phase_blocks) if phase_blocks else "暂无阶段安排。",
+        )
+
+        task_lines = []
+        for index, task in enumerate(plan.get("tasks", []), 1):
+            task_lines.append(
+                f"{index}. {self._display(task.get('title'), '未命名任务')} · "
+                f"{self._display(task.get('priority'), '未设置优先级')}\n"
+                f"   截止时间：{self._display(task.get('deadline'), '未设置')} · "
+                f"预计时长：{self._display(task.get('estimated_minutes'), '未设置')} 分钟"
+            )
+            description = task.get("description")
+            if isinstance(description, str) and description.strip():
+                task_lines.append("   " + description.strip())
+        self._add_section(
+            card_layout,
+            "三、执行任务",
+            "\n".join(task_lines) if task_lines else "暂无执行任务。",
+        )
+
+        footer = QLabel("计划预览 · 尚未保存到任务管理（计划保存接口待后端接入）")
+        footer.setTextFormat(Qt.TextFormat.PlainText)
+        footer.setWordWrap(True)
+        footer.setStyleSheet("color: #8A7AA8; font-size: 11px;")
+        card_layout.addWidget(footer)
+
+        row.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
+        row.addWidget(card, 0, Qt.AlignmentFlag.AlignTop)
+        row.addStretch(1)
+        outer.addLayout(row)
+
+    @staticmethod
+    def _display(value, fallback="待补充"):
+        if value is None or value == "":
+            return fallback
+        if isinstance(value, list):
+            return "、".join(str(item) for item in value) if value else fallback
+        return str(value)
+
+    @staticmethod
+    def _add_section(layout, heading_text, body_text):
+        section = QFrame()
+        section.setObjectName("PlanSection")
+        section_layout = QVBoxLayout(section)
+        section_layout.setContentsMargins(10, 8, 10, 8)
+        section_layout.setSpacing(5)
+
+        heading = QLabel(heading_text)
+        heading.setTextFormat(Qt.TextFormat.PlainText)
+        heading.setStyleSheet("font-size: 13px; font-weight: 700; color: #66528F;")
+
+        body = QLabel(body_text)
+        body.setTextFormat(Qt.TextFormat.PlainText)
+        body.setWordWrap(True)
+        body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        body.setStyleSheet("font-size: 12px; color: #51456C; line-height: 1.45;")
+
+        section_layout.addWidget(heading)
+        section_layout.addWidget(body)
+        layout.addWidget(section)
+
+
 # ==========================================
 # 小纸团桌宠基础绘制控件
 # ==========================================
@@ -753,6 +911,7 @@ class ChatWindow(QDialog):
         self.task_panel.chat_requested.connect(self.prepare_task_message)
         self._quit_after_reply = False
         self._stream_bubble = None
+        self._stream_buffer = ""
         self.setWindowTitle("LingBan 灵伴")
 
         # 根据电脑屏幕自动计算窗口尺寸
@@ -1434,6 +1593,12 @@ class ChatWindow(QDialog):
         self.scroll_to_bottom()
         return bubble
 
+    def add_plan_message(self, plan: dict):
+        widget = PlanCardMessage(plan, self.get_time_text())
+        self.message_layout.insertWidget(self.message_layout.count() - 1, widget)
+        self.scroll_to_bottom()
+        return widget
+
     def change_emotion(self, emotion: str):
         mapping = {
             "calm": "放松",
@@ -1452,8 +1617,6 @@ class ChatWindow(QDialog):
         elif emotion == "excited":
             self.pet_window.play_excited()
             self.preview.play_excited()
-
-        self.add_message("assistant", f"我已经切换到「{mapping.get(emotion, emotion)}」状态啦～")
 
 
     def refresh_task_overview(self):
@@ -1689,7 +1852,16 @@ class ChatWindow(QDialog):
 
     def _handle_agent_delta(self, fragment):
         if self._stream_bubble is None:
-            self._stream_bubble = self.add_message("assistant", fragment)
+            self._stream_buffer += fragment
+            candidate = self._stream_buffer.lstrip()
+            if not candidate:
+                return
+            # Structured plan JSON is buffered until the final summary is parsed,
+            # so raw JSON never flashes in the chat transcript.
+            if candidate.startswith("{") or candidate.startswith(chr(96) * 3):
+                return
+            self._stream_bubble = self.add_message("assistant", self._stream_buffer)
+            self._stream_buffer = ""
         else:
             self._stream_bubble.text += fragment
             self._stream_bubble.text_label.setText(self._stream_bubble.text)
@@ -1702,7 +1874,18 @@ class ChatWindow(QDialog):
             self.status_label.setText("工具执行完成，正在整理回复…")
 
     def _handle_agent_reply(self, reply):
-        self._show_reply(reply.text, "normal")
+        if reply.plan is not None:
+            if self._stream_bubble is not None:
+                self.message_layout.removeWidget(self._stream_bubble)
+                self._stream_bubble.deleteLater()
+                self._stream_bubble = None
+            self._stream_buffer = ""
+            self.add_plan_message(reply.plan)
+            self.pet_window.set_emotion("normal")
+            self.preview.set_emotion("normal")
+            self.mood_label.setText("当前心情：平静")
+        else:
+            self._show_reply(reply.text, "normal")
         if reply.tasks is not None:
             self.task_panel.apply_remote_tasks(reply.tasks)
         if reply.snapshot_warning:
@@ -1739,6 +1922,7 @@ class ChatWindow(QDialog):
     def _request_finished(self):
         self._request_in_flight = False
         self._stream_bubble = None
+        self._stream_buffer = ""
         self.input_edit.setEnabled(True)
         self.send_btn.setEnabled(True)
         self.send_btn.setText("发送")
