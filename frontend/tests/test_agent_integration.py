@@ -212,7 +212,7 @@ class IntegrationTests(unittest.TestCase):
             return QDialog.DialogCode.Accepted
 
         with patch.object(
-            UserProfileDialog, "exec", autospec=True, side_effect=accept_local_dialog
+            UserProfileDialog, "exec", accept_local_dialog
         ), patch.object(QMessageBox, "information") as info, \
              patch.object(chat, "send_message") as send:
             chat.user_profile_button.click()
