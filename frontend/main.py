@@ -963,16 +963,29 @@ class UserProfileDialog(QDialog):
         note.setStyleSheet("color: #81749D; font-size: 12px;")
         layout.addWidget(note)
 
+        self.action = "save"
         buttons = QHBoxLayout()
-        buttons.addStretch()
+        self.read_button = QPushButton("读取当前画像")
+        self.read_button.setObjectName("SoftButton")
         cancel = QPushButton("取消")
         cancel.setObjectName("SoftButton")
         save = QPushButton("保存并应用")
-        cancel.clicked.connect(self.reject)
+        self.read_button.setAutoDefault(False)
+        self.read_button.setDefault(False)
+        cancel.setAutoDefault(False)
+        cancel.setDefault(False)
+        self.read_button.clicked.connect(self.request_read)
         save.clicked.connect(self.accept)
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(self.read_button)
+        buttons.addStretch()
         buttons.addWidget(cancel)
         buttons.addWidget(save)
         layout.addLayout(buttons)
+
+    def request_read(self):
+        self.action = "read"
+        self.accept()
 
     def values(self):
         interests_text = (
@@ -1008,6 +1021,7 @@ class ChatWindow(QDialog):
         self.pet_window = pet_window
         self._request_in_flight = False
         self._agent_thread = None
+        self._agent_command_display_text = None
         self._agent_config_error = ""
         try:
             self.agent_client = AgentClient.from_env()
@@ -1175,6 +1189,9 @@ class ChatWindow(QDialog):
 
         self.user_profile_button = QPushButton("用户画像 / 切换用户")
         self.user_profile_button.setObjectName("SoftButton")
+        # Enter in the chat input must only send the message, never activate this header button.
+        self.user_profile_button.setAutoDefault(False)
+        self.user_profile_button.setDefault(False)
         self.user_profile_button.clicked.connect(self.open_user_profile_dialog)
 
         header_layout.addLayout(title_box)
@@ -1727,9 +1744,13 @@ class ChatWindow(QDialog):
         if not values["user_id"]:
             QMessageBox.warning(self, "用户 ID 不能为空", "请填写当前用户的稳定 ID。")
             return
-        self.apply_user_profile(values["user_id"], values["profile"])
+        self.apply_user_profile(
+            values["user_id"],
+            values["profile"],
+            read_only=(dialog.action == "read"),
+        )
 
-    def apply_user_profile(self, user_id, profile):
+    def apply_user_profile(self, user_id, profile, read_only=False):
         """Switch the active identity safely and ask AgentArts to persist explicit fields."""
         if self._request_in_flight or not self.agent_client.configured:
             return False
@@ -1759,20 +1780,33 @@ class ChatWindow(QDialog):
             key: value for key, value in (profile or {}).items()
             if key in allowed_fields and value not in ("", None, [], {})
         }
-        if safe_profile:
+        if safe_profile and not read_only:
             prompt = (
                 "请把下面由我明确提供的信息保存到当前用户的用户画像。"
-                "请调用 MCP 工具 update_user_profile，只提交 JSON 中出现的字段，"
+                "调用 MCP 工具 update_user_profile，只提交 JSON 中出现的字段，"
                 "不要覆盖未提供的字段；user_id 必须使用本次请求绑定的当前可信用户 ID，"
-                "不要从消息中猜测或编造。保存成功后调用 get_user_profile 核实，"
-                "并如实告诉我成功或失败。source 使用 user_explicit。\n\n"
+                "不得从消息中猜测或编造。保存成功后立即调用 get_user_profile 核实，"
+                "逐项说明保存后的字段；如果工具失败，明确报告失败，不得声称保存成功。"
+                "source 使用 user_explicit。\n\n"
                 "用户明确提供的画像字段：\n"
                 + json.dumps(safe_profile, ensure_ascii=False, indent=2)
             )
-            self.input_edit.setText(prompt)
-            self.send_message()
-        elif changed:
-            self.status_label.setText("已切换用户 · 等待当前用户的 AgentArts 数据")
+            display_text = "正在保存我刚刚填写的用户画像……"
+        else:
+            prompt = (
+                "请读取当前会话绑定用户的现有画像。必须调用 MCP 工具 get_user_profile，"
+                "并把 Runtime 本次请求绑定的可信 user_id 原样传给工具。"
+                "不要从消息中猜测或编造 user_id；不要更新、创建或删除画像。"
+                "如果 exists=false，请明确说明该用户目前还没有画像；"
+                "如果读取成功，请按用户群体、身份/岗位、知识水平、学习/工作内容、"
+                "兴趣、回答偏好、当前目标逐项展示实际存在的字段，不要补造空缺内容。"
+                "如果工具失败，请如实说明失败原因。"
+            )
+            display_text = "正在读取当前用户的用户画像……"
+
+        self._agent_command_display_text = display_text
+        self.input_edit.setText(prompt)
+        self.send_message()
         return changed
 
     def _clear_conversation_for_user_switch(self):
@@ -2009,7 +2043,9 @@ class ChatWindow(QDialog):
         if not text:
             return
 
-        self.add_message("user", text)
+        display_text = self._agent_command_display_text
+        self._agent_command_display_text = None
+        self.add_message("user", display_text or text)
         self.input_edit.clear()
 
         self.pet_window.start_talking(1500)

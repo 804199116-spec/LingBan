@@ -154,7 +154,7 @@ class AgentClientTests(unittest.TestCase):
             api_key="test-key",
             user_id="lingban-member-b-test",
             session_id="session-test-001",
-            request_template={"query": "{message}"},
+            request_template={"query": "{message}", "user_id": "{user_id}"},
             response_path="reply",
         )
         opener = FakeOpener(
@@ -179,7 +179,7 @@ class AgentClientTests(unittest.TestCase):
             "https://agentarts.example.invalid/chat",
             user_id="student_001",
             session_id="old-session",
-            request_template={"query": "{message}"},
+            request_template={"query": "{message}", "user_id": "{user_id}"},
         )
         old_session = client.session_id
         self.assertTrue(client.switch_user("worker_001"))
@@ -196,6 +196,15 @@ class AgentClientTests(unittest.TestCase):
         )
         headers = {key.lower(): value for key, value in request.header_items()}
         self.assertEqual(headers["x-hw-agentgateway-user-id"], "worker_001")
+
+    def test_multi_user_request_requires_explicit_runtime_identity_binding(self):
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            user_id="student_001",
+            request_template={"query": "{message}"},
+        )
+        with self.assertRaisesRegex(AgentConfigurationError, "显式传递"):
+            client._build_request("你好")
 
     def test_plain_reply_mood_marker_is_hidden_and_extracted(self):
         client = AgentClient(

@@ -92,6 +92,8 @@ class IntegrationTests(unittest.TestCase):
         self.addCleanup(chat.close)
         chat.open_task_panel()
         chat.task_panel.close()
+        self.assertFalse(chat.user_profile_button.autoDefault())
+        self.assertFalse(chat.user_profile_button.isDefault())
         chat.input_edit.setText("我有哪些任务？")
         QTest.keyClick(chat.input_edit, Qt.Key.Key_Return)
         self.assertFalse(chat.send_btn.isEnabled())
@@ -105,7 +107,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.server.calls), 1)
         _, sent, headers = self.server.calls[0]
         self.assertEqual(sent, {
-            "input": "我有哪些任务？", "uid": "fixture-user", "user_id": "fixture-user"
+            "input": "我有哪些任务？", "uid": "fixture-user"
         })
         self.assertEqual({k.lower(): v for k, v in headers.items()}["x-api-key"], "fixture-only")
         self.assertNotIn("Authorization", headers)
@@ -155,6 +157,14 @@ class IntegrationTests(unittest.TestCase):
             "interaction_preferences": "先讲思路，再给代码框架",
             "interests": ["编程", "桌宠", "音乐"],
         })
+        self.assertEqual(dialog.action, "save")
+        dialog.close()
+
+    def test_profile_dialog_exposes_read_action(self):
+        dialog = UserProfileDialog("student_001")
+        dialog.read_button.click()
+        self.assertEqual(dialog.action, "read")
+        self.assertEqual(dialog.values()["user_id"], "student_001")
         dialog.close()
 
     def test_switching_user_clears_old_chat_and_task_snapshot_before_profile_update(self):
@@ -194,10 +204,32 @@ class IntegrationTests(unittest.TestCase):
         prompt = chat.input_edit.text()
         self.assertIn("update_user_profile", prompt)
         self.assertIn("get_user_profile", prompt)
-        payload = json.loads(prompt.split("用户明确提供的画像字段：\\n", 1)[1])
+        payload = json.loads(prompt.split("用户明确提供的画像字段：\n", 1)[1])
         self.assertEqual(payload["user_segment"], "职场人士")
         self.assertEqual(payload["role"], "产品经理")
         self.assertEqual(payload["interests"], ["项目管理", "效率"])
+
+    def test_switching_user_without_profile_requests_read_only_lookup(self):
+        pet = PetWindow()
+        chat = pet.chat_window
+        self.addCleanup(pet.close)
+        self.addCleanup(chat.close)
+        chat.task_panel.apply_remote_tasks([
+            dict(task_id="old-task", title="旧用户任务", priority="P1",
+                 status="pending", user_id="fixture-user")
+        ])
+
+        with patch.object(chat, "send_message") as send:
+            self.assertTrue(chat.apply_user_profile("worker_002", {}, read_only=True))
+
+        self.assertEqual(chat.agent_client.user_id, "worker_002")
+        self.assertFalse(chat.task_panel.has_snapshot)
+        self.assertEqual(chat.task_panel.get_tasks(), [])
+        prompt = chat.input_edit.text()
+        self.assertIn("get_user_profile", prompt)
+        self.assertNotIn("update_user_profile", prompt)
+        self.assertIn("不得更新、创建或删除画像", prompt)
+        send.assert_called_once()
 
     def test_sse_mood_marker_updates_both_mascots_without_showing_marker(self):
         events = [
@@ -378,7 +410,7 @@ class IntegrationTests(unittest.TestCase):
 
         _, sent, headers = self.server.calls[0]
         self.assertEqual(sent, {
-            "input": "北京天气怎么样？", "uid": "fixture-user", "user_id": "fixture-user"
+            "input": "北京天气怎么样？", "uid": "fixture-user"
         })
         normalized_headers = {key.lower(): value for key, value in headers.items()}
         self.assertIn("text/event-stream", normalized_headers["accept"])
