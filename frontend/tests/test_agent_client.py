@@ -257,6 +257,149 @@ class AgentClientTests(unittest.TestCase):
         self.assertEqual(decoded[-1].text, "已生成计划，请查看下方计划卡片。")
 
 
+    def test_phase_two_task_result_json_response_extracts_full_snapshot(self):
+        task = {
+            "task_id": "task_001",
+            "user_id": "lingban-member-b-test",
+            "title": "提交实验报告",
+            "description": "周三前提交",
+            "priority": "P1",
+            "deadline": None,
+            "estimated_minutes": 30,
+            "status": "pending",
+        }
+        task_result = {
+            "message_type": "task_result",
+            "assistant_text": "已经帮你记录任务。",
+            "task_snapshot": {
+                "success": True,
+                "data": {"status": "all", "count": 1, "tasks": [task]},
+                "message": "操作成功",
+                "error_code": None,
+            },
+        }
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            user_id="lingban-member-b-test",
+            request_template={"message": "{message}"},
+            response_path="answer",
+        )
+
+        reply = client._normalize_response(
+            json.dumps(
+                {"answer": json.dumps(task_result, ensure_ascii=False)},
+                ensure_ascii=False,
+            )
+        )
+
+        self.assertEqual(reply.text, "已经帮你记录任务。")
+        self.assertEqual(reply.tasks, [task])
+        self.assertEqual(reply.snapshot_warning, "")
+
+    def test_sse_summary_response_extracts_phase_two_task_snapshot(self):
+        task = {
+            "task_id": "task_002",
+            "user_id": "lingban-member-b-test",
+            "title": "复习数据结构",
+            "description": "",
+            "priority": "P2",
+            "deadline": None,
+            "estimated_minutes": None,
+            "status": "pending",
+        }
+        task_result = {
+            "message_type": "task_result",
+            "assistant_text": "已把复习任务加入清单。",
+            "task_snapshot": {
+                "success": True,
+                "data": {"status": "all", "count": 1, "tasks": [task]},
+                "message": "操作成功",
+                "error_code": None,
+            },
+        }
+        events = [
+            {
+                "event": "summary_response",
+                "content": json.dumps(task_result, ensure_ascii=False),
+                "role": "assistant",
+            },
+            {"event": "end"},
+        ]
+        body = b"".join(
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\\n\\n").encode("utf-8")
+            for event in events
+        )
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            user_id="lingban-member-b-test",
+            request_template={"message": "{message}"},
+        )
+
+        with patch(
+            "agent_client.build_opener",
+            return_value=FakeOpener(FakeResponse(body, "text/event-stream")),
+        ):
+            decoded = list(client.iter_reply("帮我查询全部任务"))
+
+        self.assertIsInstance(decoded[-1], AgentReply)
+        self.assertEqual(decoded[-1].text, "已把复习任务加入清单。")
+        self.assertEqual(decoded[-1].tasks, [task])
+        self.assertEqual(decoded[-1].snapshot_warning, "")
+
+    def test_workflow_finished_extracts_phase_two_task_snapshot(self):
+        task = {
+            "task_id": "task_003",
+            "user_id": "lingban-member-b-test",
+            "title": "完成课程作业",
+            "description": "",
+            "priority": "P0",
+            "deadline": None,
+            "estimated_minutes": 60,
+            "status": "completed",
+        }
+        task_result = {
+            "message_type": "task_result",
+            "assistant_text": "这项作业已经完成。",
+            "task_snapshot": {
+                "success": True,
+                "data": {"status": "all", "count": 1, "tasks": [task]},
+                "message": "操作成功",
+                "error_code": None,
+            },
+        }
+        events = [
+            {
+                "event": "workflow_finished",
+                "data": {
+                    "status": {"code": 1, "desc": "succeeded"},
+                    "outputs": {
+                        "responseContent": json.dumps(task_result, ensure_ascii=False)
+                    },
+                },
+            },
+            {"event": "end"},
+        ]
+        body = b"".join(
+            ("data: " + json.dumps(event, ensure_ascii=False) + "\\n\\n").encode("utf-8")
+            for event in events
+        )
+        client = AgentClient(
+            "https://agentarts.example.invalid/chat",
+            user_id="lingban-member-b-test",
+            request_template={"message": "{message}"},
+        )
+
+        with patch(
+            "agent_client.build_opener",
+            return_value=FakeOpener(FakeResponse(body, "text/event-stream")),
+        ):
+            decoded = list(client.iter_reply("查询任务"))
+
+        self.assertIsInstance(decoded[-1], AgentReply)
+        self.assertEqual(decoded[-1].text, "这项作业已经完成。")
+        self.assertEqual(decoded[-1].tasks, [task])
+        self.assertEqual(decoded[-1].snapshot_warning, "")
+
     def test_error_logs_and_messages_do_not_include_response_or_secret(self):
         secret = "secret-token"
         error = HTTPError(
