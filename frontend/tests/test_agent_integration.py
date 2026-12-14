@@ -141,6 +141,8 @@ class IntegrationTests(unittest.TestCase):
 
         self.assertEqual(len(chat.findChildren(MessageBubble)), before)
         self.assertEqual(chat.mood_label.text(), "当前心情：开心")
+        mock_reply, _ = chat.build_mock_reply("我有点累")
+        self.assertNotIn("切换", mock_reply)
 
     def test_sse_plan_json_is_rendered_as_card_without_raw_json_bubble(self):
         plan = {
